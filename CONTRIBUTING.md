@@ -45,6 +45,7 @@ pack/extensions/                 every file here is loaded as a pi extension
   subagents.ts                   task tool
   plan.ts                        /plan: read-only and ask-first modes
   undo.ts                        /undo: remembers what write and edit changed
+  web-fetch.ts                   web_fetch tool: reads a web page as Markdown
 pack/lib/                        shared code that isn't an extension
 pack/themes/                     nusagate-dark and nusagate-light themes
 pack/test/                       tests

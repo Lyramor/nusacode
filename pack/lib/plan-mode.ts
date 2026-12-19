@@ -40,8 +40,11 @@ const english: Say = (key, vars) => format(EN[key], vars);
 export type Mode = "off" | "plan" | "ask";
 export type Shell = "bash" | "powershell";
 
-/** Tools that only look. `ask` shows the user a question and changes nothing. */
-const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls", "ask"]);
+/**
+ * Tools that only look. `ask` shows the user a question and changes nothing, and `web_fetch` reads
+ * a public page: reading the docs is part of planning a change.
+ */
+const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls", "ask", "web_fetch"]);
 /** A subagent may run in plan mode when every tool it has is one of these. */
 const READ_ONLY_AGENT_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const SHELL_TOOLS = new Set(["bash", "powershell"]);

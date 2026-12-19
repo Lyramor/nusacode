@@ -38,6 +38,8 @@ const t = messages(
     moreLines: "… {count} more lines (expand to see all)",
     added: "Added {added}",
     addedRemoved: "Added {added}, removed {removed}",
+    charsWhole: "{count} characters",
+    charsPart: "{shown} of {total} characters",
   },
   {
     lineOne: "{count} baris",
@@ -60,6 +62,8 @@ const t = messages(
     moreLines: "… {count} baris lagi (buka untuk lihat semua)",
     added: "Tambah {added}",
     addedRemoved: "Tambah {added}, hapus {removed}",
+    charsWhole: "{count} karakter",
+    charsPart: "{shown} dari {total} karakter",
   },
 );
 
@@ -99,8 +103,24 @@ const LISTERS: Record<string, CountKeys> = {
   ls: { one: "entryOne", many: "entryMany", none: "noEntries" },
 };
 
+/** "950", "12k", "1.5k": a page's size at a glance. */
+export function compactCount(count: number): string {
+  if (count < 1000) return String(count);
+  const thousands = count / 1000;
+  return `${thousands < 10 ? Number(thousands.toFixed(1)) : Math.round(thousands)}k`;
+}
+
+/** How much of a page web_fetch handed over: all of it, or one part of how much. */
+function fetchOutcome(details: Record<string, unknown> | undefined): string | undefined {
+  const { start, end, total } = (details ?? {}) as { start?: number; end?: number; total?: number };
+  if (typeof start !== "number" || typeof end !== "number" || typeof total !== "number") return undefined;
+  if (start === 0 && end === total) return t("charsWhole", { count: compactCount(total) });
+  return t("charsPart", { shown: compactCount(end - start), total: compactCount(total) });
+}
+
 /** What came back, or undefined when there is nothing worth saying. */
 export function outcome(tool: string, result: ResultLike | undefined): string | undefined {
+  if (tool === "web_fetch") return fetchOutcome(result?.details);
   const text = textOf(result);
   const lines = text ? text.split("\n").length : 0;
   if (tool === "read") return plural(lines, LINES);
@@ -124,7 +144,7 @@ export function callTarget(args: unknown): string {
     const first = String((questions[0] as { question?: unknown })?.question ?? "").replace(/s+/g, " ").trim();
     return questions.length > 1 ? t("moreQuestions", { first, count: questions.length - 1 }) : first;
   }
-  for (const key of ["file_path", "path", "command", "pattern", "prompt", "description"]) {
+  for (const key of ["file_path", "path", "command", "pattern", "url", "prompt", "description"]) {
     const value = input[key];
     if (typeof value === "string" && value.trim()) return value.replace(/\s+/g, " ").trim();
   }
@@ -291,7 +311,7 @@ class ToolCard implements Component {
 
 const ERROR_LINES = 6;
 const EMPTY: Component = { render: () => [], invalidate() {} };
-const TOOLS = new Set(["ask", "read", "bash", "powershell", "grep", "find", "ls", "edit", "write"]);
+const TOOLS = new Set(["ask", "read", "bash", "powershell", "grep", "find", "ls", "edit", "write", "web_fetch"]);
 
 export default function toolsView(pi: ExtensionAPI) {
   pi.registerToolRenderer((toolName, next) => {

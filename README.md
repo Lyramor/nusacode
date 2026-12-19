@@ -62,6 +62,7 @@ what that cost. The session and its costs are real; only the balance is sample d
 | **Brings your setup with it** | Import skills and global instructions from Claude Code, Codex, oh-my-pi, pi and OpenCode. |
 | **Spends fewer tokens** | Tool output is trimmed, thinking effort drops for simple prompts, and you're warned when something breaks the prompt cache. |
 | **Delegates to subagents** | The `task` tool hands focused work to separate processes, so exploration stays out of your main conversation. |
+| **Reads the web** | The `web_fetch` tool reads a page by its address, such as a library's docs or a GitHub issue, so the agent checks instead of guessing. Pages arrive as Markdown, in parts of about 5,000 tokens. See [Web fetch](#web-fetch). |
 | **Sends images** | Paste an image or an image file's path: it becomes an `[Image #1]` token with a thumbnail above the prompt box, and the real image goes to the model. `alt+i` enlarges it. Needs a vision model, marked `(vision)` in `/model`. |
 | **Stays readable** | Thinking starts collapsed, the spinner names what the agent is doing right now, and each finished tool call gets a one-line outcome such as `42 lines · 0.3s`. |
 
@@ -152,7 +153,8 @@ few others, with no redirects, substitutions or brackets (even inside double quo
 Everything else is refused, and the agent is told to plan instead. The list is short on purpose. If something harmless
 is refused, run it yourself with `!`, or use `/plan ask`. A subagent may only run if its file in `~/.nusacode/agents/`
 gives it nothing but `read`, `grep`, `find` and `ls` (as `explorer`, `researcher` and `reviewer` do out of the box),
-and tools NusaCode doesn't know are refused too.
+and tools NusaCode doesn't know are refused too. `web_fetch` is allowed, because reading the docs is part of planning a
+change.
 
 ## Undo
 
@@ -165,6 +167,32 @@ another prompt.
 - If you edited a file yourself after the agent did, the question warns you that undoing replaces your edit.
 - The last 20 prompts are remembered, in memory only, so closing NusaCode forgets them. Files over 5 MB are not kept,
   and are reported as too large to restore.
+
+## Web fetch
+
+The agent can read a web page with the `web_fetch` tool when it knows the address, or can work it out: official docs,
+a changelog, a README, an issue. It can't search the web.
+
+- HTML comes back as Markdown: headings, lists, links, code blocks and tables. Scripts, styles, navigation, footers and
+  hidden elements are dropped, and `<main>` is preferred when a page has one. Plain text and JSON come back as they are.
+  Images, PDFs and other files are refused.
+- A long page is handed over in parts of 20,000 characters, about 5,000 tokens, and the agent asks for the next part
+  when it needs it. The tool card shows how much came back, such as `20k of 85k characters`.
+  `NUSACODE_WEB_FETCH_CHARS` changes the part size.
+- A page is kept for 15 minutes, so reading on doesn't fetch it again. Pages over 5 MB are cut, and a fetch gives up
+  after 30 seconds.
+- It only reaches the public internet: `localhost`, `127.0.0.1`, the local network and cloud metadata addresses are
+  refused, after every redirect too. Use `!curl` for your own dev server.
+- Some sites answer automated readers with a bot check, as Cloudflare does. The agent is told so and pointed to the
+  page's source, such as the project's GitHub repository, rather than shown the check.
+
+> [!WARNING]
+> A page is written by whoever runs the site, and can carry instructions aimed at the agent. The agent is told to treat
+> pages as information, not instructions, but that is a request, not a guarantee. The address it fetches is also sent
+> to that site, so a page that talks it into fetching a crafted URL could leak what the agent has read. Watch what it
+> fetches when the session holds secrets.
+
+Subagents don't have `web_fetch`, because they run without NusaCode's extensions.
 
 ## How it works
 
@@ -365,6 +393,7 @@ default, so without a NusaGate key, set your own `model` in the agents in `~/.nu
 | `NUSACODE_NO_TOKEN_SAVER=1` | Turn off all token saving |
 | `NUSACODE_CONFIRM_ABOVE` | Ask before sending a message estimated to cost this much or more, such as `2k`; default `500`, `off` never asks |
 | `NUSACODE_TRUNCATE_LINES` | Tool output line limit; `0` turns off truncation |
+| `NUSACODE_WEB_FETCH_CHARS` | Characters per part of a page read with `web_fetch` (default `20000`, at least `1000`) |
 | `NUSACODE_SUBAGENT_TIMEOUT_MS` | Per-subagent timeout (default `600000`) |
 | `NUSAGATE_MODELS_URL` | Override the catalog URL |
 | `NUSAGATE_BALANCE_URL` | Override the balance URL |

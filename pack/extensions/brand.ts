@@ -57,6 +57,7 @@ const t = messages(
     toolFind: "Finding",
     toolList: "Listing",
     toolTask: "Delegating",
+    toolFetch: "Fetching",
     toolOther: "Using {name}",
   },
   {
@@ -93,6 +94,7 @@ const t = messages(
     toolFind: "Mencari file",
     toolList: "Melihat isi",
     toolTask: "Mendelegasikan",
+    toolFetch: "Mengambil",
     toolOther: "Memakai {name}",
   },
 );
@@ -507,7 +509,7 @@ function mountStatusBar(pi: ExtensionAPI, ctx: ExtensionContext): void {
 export function describeTool(name: string, args: unknown): string {
   const input = (typeof args === "object" && args !== null ? args : {}) as Record<string, unknown>;
   const text = (key: string) => (typeof input[key] === "string" ? (input[key] as string).replace(/\s+/g, " ").trim() : "");
-  const full = text("path") || text("command") || text("pattern") || text("prompt");
+  const full = text("path") || text("command") || text("pattern") || text("url") || text("prompt");
   const target = full.length > MAX_ACTIVITY_WIDTH ? `${full.slice(0, MAX_ACTIVITY_WIDTH)}…` : full;
   const verbs: Record<string, string> = {
     read: t("toolRead"),
@@ -519,6 +521,7 @@ export function describeTool(name: string, args: unknown): string {
     find: t("toolFind"),
     ls: t("toolList"),
     task: t("toolTask"),
+    web_fetch: t("toolFetch"),
   };
   // A verb followed by its object reads the same way round in both languages.
   const verb = verbs[name.toLowerCase()] ?? t("toolOther", { name });

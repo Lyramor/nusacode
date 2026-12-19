@@ -215,7 +215,8 @@ test("the spinner names what each tool is working on", () => {
   assert.equal(describeTool("bash", { command: "npm  test\n--watch" }), "Running npm test --watch");
   assert.equal(describeTool("grep", { pattern: "foo" }), "Searching for foo");
   assert.equal(describeTool("write", {}), "Writing");
-  assert.equal(describeTool("web_fetch", { url: "x" }), "Using web_fetch");
+  assert.equal(describeTool("web_fetch", { url: "https://example.com/docs" }), "Fetching https://example.com/docs");
+  assert.equal(describeTool("lookup", {}), "Using lookup");
   assert.equal(describeTool("read", null), "Reading");
   assert.ok(describeTool("bash", { command: "x".repeat(500) }).length < 80);
 });
