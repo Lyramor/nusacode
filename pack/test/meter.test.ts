@@ -547,3 +547,37 @@ test("a failed attempt with no output doesn't turn the session cost into a minim
   h.respond("m", { input: 10, output: 10 });
   assert.equal(h.costEvents.at(-1)!.unpriced, true);
 });
+
+test("under `nusacode acp` the cost status carries the balance, refreshed once a prompt settles", async (t) => {
+  restoreFetch(t);
+  const saved = process.env.NUSACODE_ACP;
+  process.env.NUSACODE_ACP = "1";
+  t.after(() => {
+    if (saved === undefined) delete process.env.NUSACODE_ACP;
+    else process.env.NUSACODE_ACP = saved;
+  });
+  const calls = stubFetch(catalog(priceRow("m", { inputPer1M: 1000, outputPer1M: 2000 })));
+  const h = harness();
+  await h.start();
+  const costStatuses = () => h.statuses.filter((text) => text.startsWith("{")).map((text) => JSON.parse(text));
+  assert.deepEqual(costStatuses().at(-1), { idr: 0, minimum: false, balanceIdr: 250_000 });
+  const balanceCalls = () => calls.filter((url) => url === BALANCE_URL).length;
+  assert.equal(balanceCalls(), 1, "once at session start");
+
+  h.respond("m", { input: 1_000_000, output: 0 });
+  assert.equal(balanceCalls(), 1, "not per model call");
+  stubFetch(catalog(), { balance: { balance: 249_000 } });
+  await h.handlers.agent_settled({ type: "agent_settled", aborted: false }, h.ctx);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(costStatuses().at(-1), { idr: 1000, minimum: false, balanceIdr: 249_000 });
+});
+
+test("outside `nusacode acp` a settled prompt fetches nothing", async (t) => {
+  restoreFetch(t);
+  const calls = stubFetch(catalog(priceRow("m", { inputPer1M: 1000, outputPer1M: 2000 })));
+  const h = harness();
+  await h.start();
+  const before = calls.length;
+  await h.handlers.agent_settled({ type: "agent_settled", aborted: false }, h.ctx);
+  assert.equal(calls.length, before);
+});

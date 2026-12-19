@@ -445,7 +445,10 @@ export default function meter(pi: ExtensionAPI) {
   function refreshStatus(ctx: ExtensionContext): void {
     ctx.ui.setStatus(STATUS_KEY, statusText());
     // `nusacode acp` reads the session's cost from here and reports it to the editor in rupiah.
-    if (forAcp()) ctx.ui.setStatus(COST_STATUS_KEY, costStatus({ idr: totals.costIdr, minimum: totals.unpriced > 0 }));
+    if (forAcp()) {
+      const cost = { idr: totals.costIdr, minimum: totals.unpriced > 0 };
+      ctx.ui.setStatus(COST_STATUS_KEY, costStatus(balance ? { ...cost, balanceIdr: balance.balanceIdr } : cost));
+    }
     publishSummary(ctx.model?.provider, ctx.model?.id);
   }
 
@@ -685,6 +688,17 @@ export default function meter(pi: ExtensionAPI) {
   pi.on("turn_end", (_event, ctx) => {
     lastCtx = ctx;
     refreshStatus(ctx);
+  });
+
+  // `nusacode acp` passes the balance on to the client with the cost, so refresh it once a prompt
+  // is done: one request per prompt rather than per model call. Not awaited, so the end of the
+  // prompt never waits on the wallet. The terminal shows the balance only in /usage and /topup,
+  // which fetch it themselves.
+  pi.on("agent_settled", () => {
+    if (!forAcp()) return;
+    void refreshBalance(apiKey).then(() => {
+      if (lastCtx) refreshStatus(lastCtx);
+    });
   });
 
   pi.registerCommand("usage", {

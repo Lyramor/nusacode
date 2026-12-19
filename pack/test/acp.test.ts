@@ -227,8 +227,20 @@ test("usage_update carries the meter's rupiah, and only once there is some", () 
     _meta: { nusacode: { minimum: true } },
   });
   assert.equal(toUsageUpdate({ contextUsage: { tokens: null, contextWindow: 10 } }, { idr: 5, minimum: false }), null);
+  // The balance shows even before anything was spent.
+  assert.deepEqual(toUsageUpdate(stats, { idr: 0, minimum: false, balanceIdr: 250_000 }), {
+    sessionUpdate: "usage_update",
+    used: 5000,
+    size: 1_000_000,
+    _meta: { nusacode: { balance: { amount: 250_000, currency: "IDR" } } },
+  });
 
   assert.deepEqual(parseCostStatus(costStatus({ idr: 1234.4, minimum: true })), { idr: 1234, minimum: true });
+  assert.deepEqual(parseCostStatus(costStatus({ idr: 0, minimum: false, balanceIdr: 250_000.4 })), {
+    idr: 0,
+    minimum: false,
+    balanceIdr: 250_000,
+  });
   assert.equal(parseCostStatus("Rp 1.234"), null);
   assert.equal(parseCostStatus(undefined), null);
 });

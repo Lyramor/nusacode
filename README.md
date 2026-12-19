@@ -202,6 +202,9 @@ A client that bundles NusaCode can run `node /path/to/nusacode/bin/nusacode.js a
   same rupiah as the status bar, subagents included. `_meta.nusacode.minimum` is set when some replies had no price,
   where the status bar shows `≥`. A request that failed without an answer (say, one that timed out and was retried)
   doesn't count as unpriced.
+- **Balance.** Once NusaCode knows your NusaGate balance, `usage_update` also carries it as
+  `_meta.nusacode.balance`, `{ "amount": 250000, "currency": "IDR" }`, even before anything is spent. It is fetched when
+  a session starts and again after each prompt, never per model call.
 - **Notices.** Retries ("Retrying (attempt 1/3, waiting 2s)..."), automatic compaction and the prompt queue are
   reported apart from the answer. A client that advertises `session.notices` gets them as `notice` updates, and one
   that advertises `session.compaction` gets compaction as `compaction_update`, with the summary when it is done. Other

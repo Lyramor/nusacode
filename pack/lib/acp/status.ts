@@ -17,19 +17,30 @@ export function forAcp(env: NodeJS.ProcessEnv = process.env): boolean {
   return env[ACP_ENV] === "1";
 }
 
-/** The session's cost so far. `minimum` when some responses had no price, as the meter's "≥". */
-export type SessionCost = { idr: number; minimum: boolean };
+/**
+ * The session's cost so far. `minimum` when some responses had no price, as the meter's "≥".
+ * `balanceIdr` is the NusaGate wallet as the meter last fetched it, when it has; it rides along
+ * because the meter already fetches it, so the ACP server needs no request of its own.
+ */
+export type SessionCost = { idr: number; minimum: boolean; balanceIdr?: number };
 
 export function costStatus(cost: SessionCost): string {
-  return JSON.stringify({ idr: Math.round(cost.idr), minimum: cost.minimum });
+  return JSON.stringify({
+    idr: Math.round(cost.idr),
+    minimum: cost.minimum,
+    ...(cost.balanceIdr === undefined ? {} : { balanceIdr: Math.round(cost.balanceIdr) }),
+  });
 }
 
 export function parseCostStatus(text: unknown): SessionCost | null {
   if (typeof text !== "string") return null;
   try {
-    const value = JSON.parse(text) as { idr?: unknown; minimum?: unknown };
+    const value = JSON.parse(text) as { idr?: unknown; minimum?: unknown; balanceIdr?: unknown };
     if (typeof value.idr !== "number" || !Number.isFinite(value.idr) || value.idr < 0) return null;
-    return { idr: value.idr, minimum: value.minimum === true };
+    const balance = value.balanceIdr;
+    // A wallet in debt is still a balance worth showing, so only a non-number is dropped.
+    const balanceIdr = typeof balance === "number" && Number.isFinite(balance) ? balance : undefined;
+    return { idr: value.idr, minimum: value.minimum === true, ...(balanceIdr === undefined ? {} : { balanceIdr }) };
   } catch {
     return null;
   }
@@ -45,6 +56,14 @@ export function acpCost(cost: SessionCost): { amount: number; currency: string; 
     currency: "IDR",
     ...(cost.minimum ? { _meta: { nusacode: { minimum: true } } } : {}),
   };
+}
+
+/**
+ * The wallet for `usage_update._meta.nusacode.balance`, in the same shape as the cost. ACP has no
+ * field for it, so it goes under NusaCode's own `_meta` key, where a client that knows it can show it.
+ */
+export function acpBalance(cost: SessionCost | null): { amount: number; currency: string } | null {
+  return cost?.balanceIdr === undefined ? null : { amount: cost.balanceIdr, currency: "IDR" };
 }
 
 /** plan.ts's modes, as ACP session modes. "off" is shown as the default mode. */

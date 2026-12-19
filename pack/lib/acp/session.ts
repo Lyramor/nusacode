@@ -43,6 +43,7 @@ import { displayedCustomMessageText, isSavedCustomMessage } from './translate/pi
 import {
   COST_STATUS_KEY,
   MODE_STATUS_KEY,
+  acpBalance,
   acpCost,
   modeId,
   parseCostStatus,
@@ -112,6 +113,7 @@ const METHOD_NOT_FOUND = -32601
  * NusaCode: the cost is the meter's: whole rupiah, subagents included, as `currency: 'IDR'`.
  * pi's own `stats.cost` is in dollars and stays zero, because NusaGate models carry no dollar
  * price. Like the meter's status bar before the first priced reply, a zero cost is omitted.
+ * The NusaGate balance, when the meter has it, goes in `_meta.nusacode.balance`.
  */
 export function toUsageUpdate(
   stats: PiSessionStats | null | undefined,
@@ -123,8 +125,14 @@ export function toUsageUpdate(
   if (typeof used !== 'number' || !Number.isSafeInteger(used) || used < 0) return null
   if (typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0) return null
 
-  if (!cost || cost.idr <= 0) return { sessionUpdate: 'usage_update', used, size }
-  return { sessionUpdate: 'usage_update', used, size, cost: acpCost(cost) }
+  const balance = acpBalance(cost)
+  return {
+    sessionUpdate: 'usage_update',
+    used,
+    size,
+    ...(cost && cost.idr > 0 ? { cost: acpCost(cost) } : {}),
+    ...(balance ? { _meta: { nusacode: { balance } } } : {})
+  }
 }
 
 async function waitAtMost(promise: Promise<void>, ms: number): Promise<void> {
