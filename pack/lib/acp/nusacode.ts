@@ -108,10 +108,20 @@ export function requireApiKey(env: NodeJS.ProcessEnv = process.env): void {
 
 type ModelRef = { provider?: unknown; id?: unknown };
 
-/** Only NusaGate's models are offered. The "unknown" placeholder pi starts on without a key is not one. */
+/**
+ * Only NusaGate's chat models are offered. The "unknown" placeholder pi starts on without a key is
+ * not one, and neither are the embedding models NusaGate lists next to them: they cannot answer a
+ * prompt, yet clients would put them in their model pickers.
+ */
 export function isNusagateModel(model: unknown): boolean {
   const ref = model as ModelRef | null;
-  return ref?.provider === PROVIDER && typeof ref.id === "string" && ref.id !== "" && ref.id !== "unknown";
+  return (
+    ref?.provider === PROVIDER &&
+    typeof ref.id === "string" &&
+    ref.id !== "" &&
+    ref.id !== "unknown" &&
+    !/embedding/i.test(ref.id)
+  );
 }
 
 /** The model a session should switch to when pi started on another provider: the saved default, or the first. */

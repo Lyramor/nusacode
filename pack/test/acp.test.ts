@@ -187,6 +187,7 @@ test("only NusaGate models are offered, and a session on another provider moves 
       { provider: "anthropic", id: "claude", name: "Claude" },
       { provider: "nusagate", id: "kimi-k3", name: "Kimi" },
       { provider: "nusagate", id: "unknown", name: "unknown" },
+      { provider: "nusagate", id: "solar-embedding-2-large", name: "Solar Embedding" },
     ],
   });
   const { agent } = agentWith(fakeClient(), proc);
