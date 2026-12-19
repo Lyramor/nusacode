@@ -528,3 +528,22 @@ test("billedCost reads usage.cost_idr and nothing else", () => {
     assert.equal(billedCost(bad), null);
   }
 });
+
+test("a failed attempt with no output doesn't turn the session cost into a minimum", async (t) => {
+  restoreFetch(t);
+  // An empty catalog: nothing has a price, which is when a failed attempt used to count as unpriced.
+  stubFetch(catalog());
+  const h = harness();
+  await h.start();
+  const zero = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+  h.handlers.message_end(
+    { message: { role: "assistant", provider: "nusagate", model: "m", stopReason: "error", errorMessage: "Request timed out.", usage: zero } },
+    h.ctx,
+  );
+  assert.equal(h.costEvents.at(-1)!.unpriced, false);
+  assert.doesNotMatch(await h.report(), /without a price/);
+
+  // A reply that did produce output and has no price still is a lower bound.
+  h.respond("m", { input: 10, output: 10 });
+  assert.equal(h.costEvents.at(-1)!.unpriced, true);
+});

@@ -200,7 +200,8 @@ A client that bundles NusaCode can run `node /path/to/nusacode/bin/nusacode.js a
 - **Models.** Only NusaGate's models are listed, and a new session starts on your default model.
 - **Cost.** Each `usage_update` carries the session's cost so far as `{ "amount": 1234, "currency": "IDR" }`, the
   same rupiah as the status bar, subagents included. `_meta.nusacode.minimum` is set when some replies had no price,
-  where the status bar shows `≥`.
+  where the status bar shows `≥`. A request that failed without an answer (say, one that timed out and was retried)
+  doesn't count as unpriced.
 - **Notices.** Retries ("Retrying (attempt 1/3, waiting 2s)..."), automatic compaction and the prompt queue are
   reported apart from the answer. A client that advertises `session.notices` gets them as `notice` updates, and one
   that advertises `session.compaction` gets compaction as `compaction_update`, with the summary when it is done. Other

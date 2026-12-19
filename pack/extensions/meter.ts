@@ -559,9 +559,16 @@ export default function meter(pi: ExtensionAPI) {
   }
 
   /** Folds one provider response into the session totals, and publishes it. */
-  function account(provider: string, model: string, usage: UsageCounts, source: CostEvent["source"], billed: number | null = null): void {
+  function account(
+    provider: string,
+    model: string,
+    usage: UsageCounts,
+    source: CostEvent["source"],
+    billed: number | null = null,
+    failed = false,
+  ): void {
     const before = totals.costIdr;
-    const priced = fold(provider, model, usage, billed);
+    const priced = fold(provider, model, usage, billed, failed);
     pi.events.emit(COST_CHANNEL, {
       provider,
       model,
@@ -577,9 +584,11 @@ export default function meter(pi: ExtensionAPI) {
 
   /**
    * Adds one response to the totals; false when its model has no price. `billed` is what
-   * NusaGate charged, which wins over the estimate from the price list.
+   * NusaGate charged, which wins over the estimate from the price list. A `failed` response
+   * (an error with no output, such as a timed-out attempt pi then retried) is never unpriced:
+   * there is nothing missing from the cost, so it must not turn the whole session into "≥".
    */
-  function fold(provider: string, model: string, usage: UsageCounts, billed: number | null): boolean {
+  function fold(provider: string, model: string, usage: UsageCounts, billed: number | null, failed: boolean): boolean {
     const fresh = usage.input + usage.cacheWrite;
     const cached = usage.cacheRead;
     totals.requests += 1;
@@ -590,7 +599,7 @@ export default function meter(pi: ExtensionAPI) {
     const price = provider === PROVIDER ? prices?.get(model) : undefined;
     if (billed !== null) totals.costIdr += billed;
     if (!price) {
-      if (billed !== null) return true;
+      if (billed !== null || failed) return true;
       totals.unpriced += 1;
       return false;
     }
@@ -614,7 +623,8 @@ export default function meter(pi: ExtensionAPI) {
     if (message.role !== "assistant" || !message.usage) return;
     const billed = message.provider === PROVIDER ? billedIdr : null;
     billedIdr = null;
-    account(message.provider, message.model, message.usage, "main", billed);
+    const failed = message.stopReason === "error" && message.usage.output === 0 && billed === null;
+    account(message.provider, message.model, message.usage, "main", billed, failed);
     if (firstChunkAt !== null) recordSpeed(message.usage.output, Date.now() - firstChunkAt);
     firstChunkAt = null;
     refreshStatus(ctx);
