@@ -13,7 +13,7 @@
  * `NUSACODE_SKIP_SETUP=1` skips the automatic run; `NUSACODE_NO_SPLASH=1` skips
  * the splash.
  */
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -35,6 +35,10 @@ import {
 } from "../lib/setup-steps.ts";
 import { runSetupWizard, type StepDefinition } from "../lib/setup-wizard.ts";
 import { openUrl, signInWithBrowser } from "../lib/login.ts";
+import { saveApiKey } from "../lib/credentials.ts";
+
+// Lives in lib/credentials.ts so `nusacode acp` can save a key the same way; kept exported here for older callers.
+export { saveApiKey };
 
 const PROVIDER = "nusagate";
 const DEFAULT_MODEL = "deepseek-v4.1-flash";
@@ -213,24 +217,6 @@ export function importSource(source: ImportSource, destinationHome: string): Imp
     result.instructions = true;
   }
   return result;
-}
-
-/** Stores the key where pi reads credentials. Returns false rather than replace a file it can't parse. */
-export function saveApiKey(destinationHome: string, key: string): boolean {
-  const target = join(destinationHome, "auth.json");
-  let auth: Record<string, unknown> = {};
-  if (existsSync(target)) {
-    try {
-      auth = JSON.parse(readFileSync(target, "utf8"));
-    } catch {
-      return false;
-    }
-  }
-  mkdirSync(destinationHome, { recursive: true });
-  const temp = `${target}.tmp`;
-  writeFileSync(temp, `${JSON.stringify({ ...auth, [PROVIDER]: { type: "api_key", key } }, null, 2)}\n`, { mode: 0o600 });
-  renameSync(temp, target);
-  return true;
 }
 
 /** Asks the balance endpoint about a key; the balance comes back too when it is there. */
