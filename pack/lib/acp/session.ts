@@ -2,7 +2,7 @@
 // NusaCode: usage_update carries the meter's rupiah cost instead of pi's dollar cost (which is zero
 // for NusaGate models), and the session follows plan.ts's mode, which agent.ts offers as ACP
 // session modes. Both arrive as statuses; see status.ts. Retry, compaction and queue notices go out
-// as ACP notices (or compaction updates) instead of answer text.
+// as ACP notices (or compaction updates) instead of answer text, and set_mode gives up on a lost reply.
 import type {
   ContentBlock,
   McpServer,
@@ -19,6 +19,7 @@ import { isAbsolute, resolve as resolvePath } from 'node:path'
 import {
   PiRpcProcess,
   PiRpcSpawnError,
+  PiRpcTimeoutError,
   SESSION_STATS_TIMEOUT_MS,
   type PiRpcEvent,
   type PiSessionStats
@@ -56,6 +57,12 @@ import {
  * FormElicitationSupport, so sessions see what the latest initialize said.
  */
 export type ClientUpdateSupport = { notices: boolean; compaction: boolean }
+
+/**
+ * NusaCode: how long session/set_mode waits for pi to answer `/plan`. A `/plan` that lands exactly
+ * while pi emits agent_settled can lose its response, and the request would otherwise wait forever.
+ */
+export const SET_MODE_TIMEOUT_MS = 10_000
 
 type SessionCreateParams = {
   cwd: string
@@ -627,11 +634,21 @@ export class PiAcpSession {
   }
 
   /** NusaCode: switches plan.ts's mode with `/plan`, which works even while a turn runs. */
-  async setPlanMode(mode: PlanMode): Promise<void> {
+  async setPlanMode(mode: PlanMode, timeoutMs = SET_MODE_TIMEOUT_MS): Promise<void> {
     if (this.planMode === mode) return
     this.quietNotices++
     try {
-      await this.proc.prompt(`/plan ${mode}`)
+      await this.proc.prompt(`/plan ${mode}`, [], { timeoutMs })
+    } catch (err) {
+      if (!(err instanceof PiRpcTimeoutError)) throw err
+      // The reply can go missing while the mode change itself went through: plan.ts reports the
+      // new mode as a status before it answers, so trust that if it came.
+      if (this.planMode !== mode) {
+        throw RequestError.internalError(
+          { modeId: modeId(mode) },
+          `NusaCode did not confirm the switch to ${modeId(mode)} mode within ${Math.round(timeoutMs / 1000)}s; the mode is unchanged. Try again.`
+        )
+      }
     } finally {
       this.quietNotices--
     }

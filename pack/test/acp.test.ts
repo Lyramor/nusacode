@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { PiAcpAgent } from "../lib/acp/agent.ts";
 import { PiAcpSession, toUsageUpdate, type ClientUpdateSupport } from "../lib/acp/session.ts";
+import { PiRpcProcess, PiRpcTimeoutError } from "../lib/acp/pi-rpc/process.ts";
 import { API_KEY_METHOD, BROWSER_SIGN_IN, configureAcp } from "../lib/acp/nusacode.ts";
 import { PastedRedirects, signInForAcp, type SignInClient } from "../lib/acp/sign-in.ts";
 import { COST_STATUS_KEY, MODE_STATUS_KEY, costStatus, parseCostStatus } from "../lib/acp/status.ts";
@@ -476,4 +477,41 @@ test("a client that advertises notices and compaction gets those updates instead
       { sessionUpdate: "compaction_update", compactionId: "compaction-2", status: "failed", error: "boom" },
     ],
   );
+});
+
+test("session/set_mode gives up with a clear error when pi never answers /plan", async () => {
+  const client = fakeClient();
+  const proc = fakeProc();
+  const session = new PiAcpSession({ sessionId: "s1", cwd: root, mcpServers: [], proc: proc as never, conn: client as never });
+  // The reply is lost, as when /plan lands while pi emits agent_settled: only the timeout ends the wait.
+  let reportMode = false;
+  proc.prompt = (async (message: string, _images: unknown[], opts?: { timeoutMs?: number }) => {
+    proc.calls.push(["prompt", message, opts?.timeoutMs]);
+    if (reportMode) proc.emit({ type: "extension_ui_request", id: "m", method: "setStatus", statusKey: MODE_STATUS_KEY, statusText: "plan" });
+    await new Promise((resolve) => setTimeout(resolve, opts?.timeoutMs ?? 0));
+    throw new PiRpcTimeoutError(`pi prompt timed out after ${opts?.timeoutMs}ms`);
+  }) as never;
+
+  await assert.rejects(session.setPlanMode("plan", 20), (err: { code?: number; message?: string }) => {
+    assert.equal(err.code, -32603);
+    assert.match(err.message ?? "", /did not confirm the switch to plan mode/);
+    return true;
+  });
+  assert.equal(session.planMode, "off");
+  assert.deepEqual(proc.calls.at(-1), ["prompt", "/plan plan", 20]);
+
+  // When plan.ts did report the new mode, the switch went through and only the reply was lost.
+  reportMode = true;
+  await session.setPlanMode("plan", 20);
+  assert.equal(session.planMode, "plan");
+});
+
+test("a pi RPC request with a timeout rejects with PiRpcTimeoutError and forgets the request", async (t) => {
+  // A pi that reads commands and never answers.
+  const child = spawn(process.execPath, ["-e", "process.stdin.resume()"], { stdio: ["pipe", "pipe", "pipe"] });
+  t.after(() => child.kill());
+  const Ctor = PiRpcProcess as unknown as new (child: unknown) => PiRpcProcess;
+  const proc = new Ctor(child);
+  await assert.rejects(proc.prompt("/plan plan", [], { timeoutMs: 20 }), PiRpcTimeoutError);
+  assert.equal((proc as unknown as { pending: Map<string, unknown> }).pending.size, 0);
 });

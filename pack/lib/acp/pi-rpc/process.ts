@@ -1,6 +1,7 @@
 // Adapted from pi-acp src/pi-rpc/process.ts (MIT, see NOTICE).
 // NusaCode: spawns `node bin/nusacode.js --mode rpc` with the session environment from
-// nusacode.ts, instead of a `pi` found on PATH.
+// nusacode.ts, instead of a `pi` found on PATH. A request that times out rejects with
+// PiRpcTimeoutError, and prompt() takes a timeout, so session/set_mode can give up on a lost reply.
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import * as readline from 'node:readline'
 import { StringDecoder } from 'node:string_decoder'
@@ -16,6 +17,14 @@ export class PiRpcSpawnError extends Error {
     this.name = 'PiRpcSpawnError'
     this.code = opts?.code
     ;(this as any).cause = opts?.cause
+  }
+}
+
+// NusaCode: a distinct class, so a caller can tell "pi never answered" from "pi said no".
+export class PiRpcTimeoutError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'PiRpcTimeoutError'
   }
 }
 
@@ -380,8 +389,12 @@ export class PiRpcProcess {
     return lines
   }
 
-  async prompt(message: string, images: unknown[] = []): Promise<PiPromptDisposition | undefined> {
-    const res = await this.request({ type: 'prompt', message, images })
+  async prompt(
+    message: string,
+    images: unknown[] = [],
+    opts?: { timeoutMs?: number }
+  ): Promise<PiPromptDisposition | undefined> {
+    const res = await this.request({ type: 'prompt', message, images }, opts)
     if (!res.success) throw new Error(`pi prompt failed: ${res.error ?? JSON.stringify(res.data)}`)
     const disposition =
       res.data && typeof res.data === 'object' && 'disposition' in res.data ? res.data.disposition : undefined
@@ -538,7 +551,7 @@ export class PiRpcProcess {
         timer = setTimeout(() => {
           timer = undefined
           if (!this.pending.delete(id)) return
-          reject(new Error(`pi ${cmd.type} timed out after ${timeoutMs}ms`))
+          reject(new PiRpcTimeoutError(`pi ${cmd.type} timed out after ${timeoutMs}ms`))
         }, timeoutMs)
         // Never let an auxiliary request keep the event loop alive.
         timer.unref?.()

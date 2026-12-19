@@ -207,7 +207,8 @@ A client that bundles NusaCode can run `node /path/to/nusacode/bin/nusacode.js a
   clients get them as `agent_thought_chunk`, shown with the model's reasoning. Each carries `_meta.nusacode.notice`
   (`retry`, `compaction` or `queue`).
 - **Modes.** The client's mode picker switches between Default, Plan and Ask, the same as `/plan`, `/plan off` and
-  `/plan ask`. The thinking level is a separate option.
+  `/plan ask`. The thinking level is a separate option. If NusaCode doesn't confirm a switch within 10 seconds, the
+  request fails with an error saying the mode is unchanged, rather than waiting forever.
 
 ## How it works
 
