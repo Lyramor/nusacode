@@ -197,6 +197,8 @@ A client that bundles NusaCode can run `node /path/to/nusacode/bin/nusacode.js a
   removes the saved key. If the browser runs on another machine than NusaCode, the page after approving won't load;
   paste its address into the client's form if it shows one, or send it with the `_nusacode/sign_in/redirect`
   request (`{ "url": "..." }`).
+  NusaCode asks NusaGate about the key before the first session, so a key NusaGate rejects also gets "authentication
+  required" instead of a session whose prompts fail. If NusaGate can't be reached, the session opens anyway.
 - **Models.** Only NusaGate's models are listed, and a new session starts on your default model.
 - **Cost.** Each `usage_update` carries the session's cost so far as `{ "amount": 1234, "currency": "IDR" }`, the
   same rupiah as the status bar, subagents included. `_meta.nusacode.minimum` is set when some replies had no price,

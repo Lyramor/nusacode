@@ -17,7 +17,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, st
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { BALANCE_URL, CATALOG_CHANNEL, KEY_CHANNEL, parsePrice, type Price } from "./meter.ts";
+import { CATALOG_CHANNEL, KEY_CHANNEL, parsePrice, type Price } from "./meter.ts";
 import { agentDir } from "../lib/home.ts";
 import { DEFAULT_LANGUAGE, LANGUAGES, readLanguage, writeLanguage, type LanguageId } from "../lib/language.ts";
 import { locale, messages, setLocale } from "../lib/i18n.ts";
@@ -35,10 +35,10 @@ import {
 } from "../lib/setup-steps.ts";
 import { runSetupWizard, type StepDefinition } from "../lib/setup-wizard.ts";
 import { openUrl, signInWithBrowser } from "../lib/login.ts";
-import { saveApiKey } from "../lib/credentials.ts";
+import { saveApiKey, verifyApiKey } from "../lib/credentials.ts";
 
-// Lives in lib/credentials.ts so `nusacode acp` can save a key the same way; kept exported here for older callers.
-export { saveApiKey };
+// Both live in lib/credentials.ts so `nusacode acp` saves and checks a key the same way; kept exported here for older callers.
+export { saveApiKey, verifyApiKey };
 
 const PROVIDER = "nusagate";
 const DEFAULT_MODEL = "deepseek-v4.1-flash";
@@ -47,7 +47,6 @@ const API_KEYS_URL = "https://nusagate.com/dashboard";
 const MARKER_FILE = "setup.json";
 const SETUP_VERSION = 1;
 const KEY_ATTEMPTS = 3;
-const FETCH_TIMEOUT_MS = 5_000;
 const MAX_SKILL_DEPTH = 3;
 const MAX_SKILL_BYTES = 5_000_000;
 const NAMES_IN_PROMPT = 8;
@@ -217,23 +216,6 @@ export function importSource(source: ImportSource, destinationHome: string): Imp
     result.instructions = true;
   }
   return result;
-}
-
-/** Asks the balance endpoint about a key; the balance comes back too when it is there. */
-export async function verifyApiKey(key: string): Promise<KeyCheck> {
-  try {
-    const res = await fetch(process.env.NUSAGATE_BALANCE_URL || BALANCE_URL, {
-      headers: { Authorization: `Bearer ${key}` },
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-    });
-    if (res.status === 401 || res.status === 403) return { status: "rejected" };
-    if (!res.ok) return { status: "unreachable" };
-    const body = (await res.json().catch(() => null)) as { balance?: unknown } | null;
-    const balance = body?.balance;
-    return typeof balance === "number" && Number.isFinite(balance) ? { status: "ok", balanceIdr: balance } : { status: "ok" };
-  } catch {
-    return { status: "unreachable" };
-  }
 }
 
 export async function checkApiKey(key: string): Promise<"ok" | "rejected" | "unreachable"> {

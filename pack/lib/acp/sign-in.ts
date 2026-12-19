@@ -19,7 +19,7 @@ import type { CreateElicitationRequest, CreateElicitationResponse } from "@agent
 import { RequestError } from "@agentclientprotocol/sdk/unstable";
 import { openUrl, signInWithBrowser } from "../login.ts";
 import { saveApiKey } from "../credentials.ts";
-import { authRequired } from "./nusacode.ts";
+import { authRequired, trustApiKey } from "./nusacode.ts";
 
 export const PASTE_METHOD = "_nusacode/sign_in/redirect";
 
@@ -150,6 +150,8 @@ export async function signInForAcp(opts: SignInOptions): Promise<void> {
     if (!saveApiKey(opts.home, key)) {
       throw RequestError.internalError(undefined, "auth.json could not be read, so the key was not saved. Fix or remove it, or set NUSAGATE_API_KEY.");
     }
+    // NusaGate issued this key a moment ago, so the next session/new needn't ask about it.
+    trustApiKey(key);
     if (urlSent) await opts.client.completeElicitation({ elicitationId }).catch(() => {});
   } catch (err) {
     if (err instanceof RequestError) throw err;

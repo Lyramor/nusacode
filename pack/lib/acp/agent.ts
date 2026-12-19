@@ -370,7 +370,7 @@ export class PiAcpAgent {
     }
 
     // NusaCode: without a NusaGate key nothing can run, so say so before starting a process.
-    requireApiKey()
+    await requireApiKey()
 
     this.lastSessionCwd = params.cwd
 
@@ -545,13 +545,13 @@ export class PiAcpAgent {
       .catch(() => {})
   }
 
-  // NusaCode: browser sign-in runs here; the key method only checks that the variable is set.
+  // NusaCode: browser sign-in runs here; the key method checks that the variable is set and NusaGate takes it.
   async authenticate(
     params: AuthenticateRequest,
     request: { requestId?: string | number | null; signal?: AbortSignal } = {}
   ): Promise<Record<string, never>> {
     if (params.methodId === API_KEY_METHOD) {
-      requireApiKey()
+      await requireApiKey()
       return {}
     }
     if (params.methodId !== BROWSER_SIGN_IN) {
@@ -1108,7 +1108,7 @@ export class PiAcpAgent {
     }
 
     // NusaCode: as for session/new, a session can't run without a key.
-    requireApiKey()
+    await requireApiKey()
 
     // A restore already under way (e.g. after pi crashed) was started with another request's
     // options; let it finish so this request's apply.
@@ -1305,7 +1305,7 @@ export class PiAcpAgent {
     if (!isAbsolute(params.cwd)) {
       throw RequestError.invalidParams(`cwd must be an absolute path: ${params.cwd}`)
     }
-    requireApiKey() // NusaCode
+    await requireApiKey() // NusaCode
     const source = this.findStoredSession(params.sessionId)
     if (!source) throw RequestError.invalidParams(`Unknown sessionId: ${params.sessionId}`)
     const sourceDir = realpathOrNull(source.cwd)

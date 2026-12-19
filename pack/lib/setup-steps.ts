@@ -10,6 +10,7 @@
  * cursor on the language step redraws the whole frame in that language.
  */
 import { decodeKittyPrintable, Input, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import type { KeyCheck } from "./credentials.ts";
 import { messages } from "./i18n.ts";
 import { idr, USD_IDR, usd } from "./money.ts";
 import type { SetupStep, StepDefinition, StepHost } from "./setup-wizard.ts";
@@ -332,7 +333,7 @@ export function languageStep(options: LanguageStepOptions): StepDefinition {
 
 // ── API key ─────────────────────────────────────────────────────────────────
 
-export type KeyCheck = { status: "ok" | "rejected" | "unreachable"; balanceIdr?: number };
+export type { KeyCheck };
 export type KeyOutcome =
   | { kind: "existing" }
   | { kind: "saved"; status: "ok" | "unreachable"; balanceIdr?: number }

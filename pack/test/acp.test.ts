@@ -8,7 +8,7 @@ import { createInterface } from "node:readline";
 import { PiAcpAgent } from "../lib/acp/agent.ts";
 import { PiAcpSession, toUsageUpdate, type ClientUpdateSupport } from "../lib/acp/session.ts";
 import { PiRpcProcess, PiRpcTimeoutError } from "../lib/acp/pi-rpc/process.ts";
-import { API_KEY_METHOD, BROWSER_SIGN_IN, configureAcp } from "../lib/acp/nusacode.ts";
+import { API_KEY_METHOD, BROWSER_SIGN_IN, KEY_REJECTED_MESSAGE, configureAcp, forgetKeyChecks, requireApiKey } from "../lib/acp/nusacode.ts";
 import { PastedRedirects, signInForAcp, type SignInClient } from "../lib/acp/sign-in.ts";
 import { COST_STATUS_KEY, MODE_STATUS_KEY, costStatus, parseCostStatus } from "../lib/acp/status.ts";
 import { forgetApiKey, hasApiKey, saveApiKey, savedApiKey } from "../lib/credentials.ts";
@@ -48,13 +48,37 @@ function fakeClient() {
   };
 }
 
-/** A temp NusaCode home, configured as the server's, with NUSAGATE_API_KEY out of the way. */
+/**
+ * Stands in for NusaGate's balance endpoint, which the server asks whether a key is good.
+ * Returns the keys it was asked about, from their Authorization headers.
+ */
+function gateway(t: { after(fn: () => void): void }, answer: (key: string) => Response | Promise<Response> = () => Response.json({ balance: 1000 })) {
+  const original = globalThis.fetch;
+  const asked: string[] = [];
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    const key = String(new Headers(init?.headers).get("authorization")).replace(/^Bearer /, "");
+    asked.push(key);
+    return answer(key);
+  }) as typeof fetch;
+  forgetKeyChecks();
+  t.after(() => {
+    globalThis.fetch = original;
+    forgetKeyChecks();
+  });
+  return asked;
+}
+
+/**
+ * A temp NusaCode home, configured as the server's, with NUSAGATE_API_KEY out of the way.
+ * NusaGate is stubbed to accept every key, so no test reaches the network.
+ */
 function home(t: { after(fn: () => void): void }, key?: string): string {
   const dir = mkdtempSync(join(tmpdir(), "nusacode-acp-"));
   const saved = process.env.NUSAGATE_API_KEY;
   delete process.env.NUSAGATE_API_KEY;
   if (key) process.env.NUSAGATE_API_KEY = key;
   configureAcp({ home: dir });
+  gateway(t);
   t.after(() => {
     rmSync(dir, { recursive: true, force: true });
     if (saved === undefined) delete process.env.NUSAGATE_API_KEY;
@@ -62,6 +86,15 @@ function home(t: { after(fn: () => void): void }, key?: string): string {
   });
   return dir;
 }
+
+/** What an auth_required error from the server should look like. */
+const authRequiredWith = (message: string) => (err: { code?: number; message?: string; data?: { authMethods?: { id: string }[] } }) => {
+  assert.equal(err.code, -32000);
+  // The SDK puts "Authentication required: " in front.
+  assert.ok(err.message?.endsWith(message), err.message);
+  assert.deepEqual(err.data?.authMethods?.map((m) => m.id), [BROWSER_SIGN_IN, API_KEY_METHOD]);
+  return true;
+};
 
 /** A session's pi process, answering RPC calls from canned data. */
 function fakeProc(opts: { models?: unknown[]; model?: unknown } = {}) {
@@ -175,6 +208,82 @@ test("a key from the environment or auth.json lets a session start", async (t) =
   writeFileSync(join(dir, "auth.json"), JSON.stringify({ nusagate: { type: "oauth", access: "nsk_login", refresh: "x", expires: 1 } }));
   assert.equal(savedApiKey(dir), "nsk_login", "pi's /login shape counts");
   assert.equal(hasApiKey(dir, {}), true);
+});
+
+test("a key NusaGate accepts opens a session, and is only asked about once", async (t) => {
+  home(t, "nsk_good");
+  const asked = gateway(t);
+  const { agent, created } = agentWith(fakeClient(), fakeProc());
+  await agent.newSession({ cwd: root, mcpServers: [] });
+  await agent.newSession({ cwd: root, mcpServers: [] });
+  await agent.authenticate({ methodId: API_KEY_METHOD });
+  assert.deepEqual(asked, ["nsk_good"], "the second session and authenticate used the cached answer");
+  assert.equal(created.length, 2);
+});
+
+test("a key NusaGate rejects gets auth_required on session/new and authenticate, before any process starts", async (t) => {
+  home(t, "ngk_definitely_not_valid");
+  const asked = gateway(t, () => new Response("{}", { status: 401 }));
+  const { agent, created } = agentWith(fakeClient(), fakeProc());
+  await assert.rejects(agent.newSession({ cwd: root, mcpServers: [] }), authRequiredWith(KEY_REJECTED_MESSAGE));
+  await assert.rejects(agent.authenticate({ methodId: API_KEY_METHOD }), authRequiredWith(KEY_REJECTED_MESSAGE));
+  assert.deepEqual(created, [], "no process was started");
+  assert.equal(asked.length, 1, "the rejection is remembered for a while");
+});
+
+test("a rejected key is asked about again after 30 seconds", async (t) => {
+  home(t, "nsk_new");
+  let status = 403;
+  const asked = gateway(t, () => new Response("{}", { status }));
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  await assert.rejects(requireApiKey(), { code: -32000 });
+  status = 200;
+  t.mock.timers.tick(29_000);
+  await assert.rejects(requireApiKey(), { code: -32000 });
+  t.mock.timers.tick(2_000);
+  await requireApiKey();
+  assert.equal(asked.length, 2);
+});
+
+test("when NusaGate can't be reached the session starts anyway, and the next one asks again", async (t) => {
+  home(t, "nsk_offline");
+  const logged: string[] = [];
+  const asked = gateway(t, () => {
+    throw new TypeError("fetch failed");
+  });
+  await requireApiKey(process.env, (line) => logged.push(line));
+  assert.equal(logged.length, 1);
+  assert.match(logged[0], /couldn't reach NusaGate/);
+
+  gateway(t, () => new Response("bad gateway", { status: 502 }));
+  await requireApiKey(process.env, (line) => logged.push(line));
+  assert.equal(logged.length, 2, "a 5xx is NusaGate's problem, not the key's");
+  assert.deepEqual(asked, ["nsk_offline"]);
+});
+
+test("the key pi will send is the one checked: auth.json before the environment", async (t) => {
+  const dir = home(t, "nsk_env");
+  saveApiKey(dir, "nsk_saved");
+  const asked = gateway(t);
+  await requireApiKey();
+  assert.deepEqual(asked, ["nsk_saved"]);
+});
+
+test("a key from browser sign-in is trusted without asking NusaGate again", async (t) => {
+  const dir = home(t);
+  const asked = gateway(t, () => new Response("{}", { status: 401 }));
+  await signInForAcp({
+    client: fakeClient() as unknown as SignInClient,
+    requestId: 1,
+    elicitation: { url: false, form: false },
+    pasted: new PastedRedirects(),
+    home: dir,
+    open: () => {},
+    log: () => {},
+    signIn: async () => "nsk_fresh",
+  });
+  await requireApiKey();
+  assert.deepEqual(asked, []);
 });
 
 test("only NusaGate models are offered, and a session on another provider moves to the default", async (t) => {

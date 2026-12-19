@@ -8,7 +8,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { RequestError, type AuthMethod } from "@agentclientprotocol/sdk/unstable";
-import { API_KEY_ENV, PROVIDER, hasApiKey } from "../credentials.ts";
+import { API_KEY_ENV, PROVIDER, activeApiKey, verifyApiKey } from "../credentials.ts";
 import { ACP_ENV } from "./status.ts";
 
 export { PROVIDER };
@@ -101,9 +101,66 @@ export function authRequired(message = AUTH_REQUIRED_MESSAGE): RequestError {
   return RequestError.authRequired({ authMethods: authMethods() }, message);
 }
 
-/** session/new and friends refuse to start without a key, so clients show their sign-in button. */
-export function requireApiKey(env: NodeJS.ProcessEnv = process.env): void {
-  if (!hasApiKey(acpOptions().home, env)) throw authRequired();
+export const KEY_REJECTED_MESSAGE = `NusaGate rejected this API key. Sign in again or set a valid ${API_KEY_ENV}.`;
+
+/** A rejected key is asked about again after this long, in case it was only just created. */
+const REJECTED_TTL_MS = 30_000;
+
+// Keys NusaGate accepted stay accepted for the life of the process: a key revoked mid-session
+// shows up as a failed prompt, which is no worse than before, and it saves a round trip per session.
+const acceptedKeys = new Set<string>();
+const rejectedKeys = new Map<string, number>();
+const pendingChecks = new Map<string, Promise<boolean>>();
+
+/** Browser sign-in hands over a key NusaGate has just issued, so there is nothing to ask about. */
+export function trustApiKey(key: string): void {
+  acceptedKeys.add(key);
+  rejectedKeys.delete(key);
+}
+
+/** For tests: forget every verdict. */
+export function forgetKeyChecks(): void {
+  acceptedKeys.clear();
+  rejectedKeys.clear();
+  pendingChecks.clear();
+}
+
+const logLine = (line: string) => process.stderr.write(`${line}\n`);
+
+/**
+ * Whether NusaGate takes the key. Only a 401 or 403 counts as no: offline, a timeout or a 5xx
+ * lets the session start, since refusing to work on a train would be worse than a prompt that
+ * fails later. Those are not cached, so the next session asks again.
+ */
+async function keyAccepted(key: string, log: (line: string) => void): Promise<boolean> {
+  if (acceptedKeys.has(key)) return true;
+  const until = rejectedKeys.get(key);
+  if (until !== undefined && Date.now() < until) return false;
+  rejectedKeys.delete(key);
+
+  // Several sessions opening at once (a client restoring its tabs) share one request.
+  let pending = pendingChecks.get(key);
+  if (!pending) {
+    pending = verifyApiKey(key).then(({ status }) => {
+      if (status === "ok") acceptedKeys.add(key);
+      else if (status === "rejected") rejectedKeys.set(key, Date.now() + REJECTED_TTL_MS);
+      else log("nusacode: couldn't reach NusaGate to check the API key, starting anyway");
+      return status !== "rejected";
+    });
+    pendingChecks.set(key, pending);
+    void pending.finally(() => pendingChecks.delete(key));
+  }
+  return pending;
+}
+
+/**
+ * session/new and friends refuse to start without a key NusaGate accepts, so clients show their
+ * sign-in button instead of "signed in" for a key that will fail on the first prompt.
+ */
+export async function requireApiKey(env: NodeJS.ProcessEnv = process.env, log = logLine): Promise<void> {
+  const key = activeApiKey(acpOptions().home, env);
+  if (!key) throw authRequired();
+  if (!(await keyAccepted(key, log))) throw authRequired(KEY_REJECTED_MESSAGE);
 }
 
 type ModelRef = { provider?: unknown; id?: unknown };

@@ -14,6 +14,7 @@
  * key. No price is hardcoded here.
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { BALANCE_URL } from "../lib/credentials.ts";
 import { agentDir } from "../lib/home.ts";
 import { COST_STATUS_KEY, costStatus, forAcp } from "../lib/acp/status.ts";
 import { idr, USD_IDR } from "../lib/money.ts";
@@ -106,7 +107,6 @@ const t = messages(
 );
 
 const MODELS_URL = "https://api.nusagate.com/api/public/models";
-export const BALANCE_URL = "https://api.nusagate.com/v1/balance";
 /** setup.ts publishes a key entered during the session here. */
 export const KEY_CHANNEL = "nusacode:api-key";
 const TOPUP_URL = "https://nusagate.com/dashboard/wallet";

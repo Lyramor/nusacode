@@ -8,6 +8,11 @@ import { join } from "node:path";
 
 export const PROVIDER = "nusagate";
 export const API_KEY_ENV = "NUSAGATE_API_KEY";
+/** The cheapest call that needs a valid key, so it doubles as the key check. */
+export const BALANCE_URL = "https://api.nusagate.com/v1/balance";
+const CHECK_TIMEOUT_MS = 5_000;
+
+export type KeyCheck = { status: "ok" | "rejected" | "unreachable"; balanceIdr?: number };
 
 type Auth = Record<string, unknown>;
 
@@ -49,6 +54,14 @@ export function savedApiKey(home: string): string | null {
   return typeof key === "string" && key.trim() ? key : null;
 }
 
+/**
+ * The key pi will actually send. A key stored in auth.json owns the provider in pi, and the
+ * environment is only consulted when nothing is stored, so check them in that order.
+ */
+export function activeApiKey(home: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  return savedApiKey(home) ?? (env[API_KEY_ENV]?.trim() || null);
+}
+
 /** Whether NusaCode has a key to start with, from the environment or auth.json. */
 export function hasApiKey(home: string, env: NodeJS.ProcessEnv = process.env): boolean {
   return Boolean(env[API_KEY_ENV]?.trim()) || savedApiKey(home) !== null;
@@ -62,4 +75,24 @@ export function forgetApiKey(home: string): boolean {
   const { [PROVIDER]: _removed, ...rest } = auth;
   writeAuth(home, rest);
   return true;
+}
+
+/**
+ * Asks the balance endpoint about a key; the balance comes back too when it is there. Only a
+ * 401 or 403 means the key is bad: anything else is NusaGate or the network having a moment.
+ */
+export async function verifyApiKey(key: string): Promise<KeyCheck> {
+  try {
+    const res = await fetch(process.env.NUSAGATE_BALANCE_URL || BALANCE_URL, {
+      headers: { Authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
+    });
+    if (res.status === 401 || res.status === 403) return { status: "rejected" };
+    if (!res.ok) return { status: "unreachable" };
+    const body = (await res.json().catch(() => null)) as { balance?: unknown } | null;
+    const balance = body?.balance;
+    return typeof balance === "number" && Number.isFinite(balance) ? { status: "ok", balanceIdr: balance } : { status: "ok" };
+  } catch {
+    return { status: "unreachable" };
+  }
 }
