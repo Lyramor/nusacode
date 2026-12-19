@@ -2,7 +2,8 @@
 // NusaCode changes, each marked "NusaCode:" below: agentInfo; NusaGate sign-in and logout;
 // sessions refuse to start without a key; only NusaGate models are offered; ACP session modes are
 // NusaCode's plan modes (thinking stays a config option); the startup info and /changelog are
-// NusaCode's, and pi's npm update check is gone.
+// NusaCode's, and pi's npm update check is gone; retry and compaction notices go to clients that
+// advertised `session.notices` / `session.compaction` as those updates.
 import {
   RequestError,
   type AuthenticateRequest,
@@ -34,7 +35,13 @@ import {
 } from '@agentclientprotocol/sdk/unstable'
 import { getAuthMethods } from './auth.ts'
 import type { AcpClient } from './connection.ts'
-import { SessionManager, toToolCallLocations, toToolKind, type PiAcpSession } from './session.ts'
+import {
+  SessionManager,
+  toToolCallLocations,
+  toToolKind,
+  type ClientUpdateSupport,
+  type PiAcpSession
+} from './session.ts'
 import { SessionStore } from './session-store.ts'
 import type { FormElicitationSupport } from './extension-ui-form.ts'
 import { PiRpcProcess, PiRpcSpawnError } from './pi-rpc/process.ts'
@@ -188,6 +195,8 @@ export class PiAcpAgent {
   private readonly clientFormElicitation: FormElicitationSupport = { enabled: false }
   // NusaCode: whether it can open a URL for us (browser sign-in), and pasted sign-in redirects.
   private clientUrlElicitation = false
+  // NusaCode: whether it shows `notice` and `compaction_update`, so retries stay out of the answer.
+  private readonly clientUpdates: ClientUpdateSupport = { notices: false, compaction: false }
   private readonly pastedRedirects = new PastedRedirects()
 
   constructor(conn: AcpClient, _config?: unknown) {
@@ -294,7 +303,8 @@ export class PiAcpAgent {
         mcpServers: opts?.mcpServers ?? [],
         conn: this.conn,
         proc,
-        formElicitation: this.clientFormElicitation
+        formElicitation: this.clientFormElicitation,
+        clientUpdates: this.clientUpdates
       })
       if (opts?.announce !== false) session.announce()
 
@@ -321,6 +331,8 @@ export class PiAcpAgent {
     const requested = params.protocolVersion
     this.clientFormElicitation.enabled = Boolean(params.clientCapabilities?.elicitation?.form)
     this.clientUrlElicitation = Boolean(params.clientCapabilities?.elicitation?.url)
+    this.clientUpdates.notices = Boolean(params.clientCapabilities?.session?.notices)
+    this.clientUpdates.compaction = Boolean(params.clientCapabilities?.session?.compaction)
 
     return {
       protocolVersion: requested === supportedVersion ? requested : supportedVersion,
@@ -378,7 +390,8 @@ export class PiAcpAgent {
       mcpServers: params.mcpServers,
       conn: this.conn,
       piCommand: process.env.PI_ACP_PI_COMMAND,
-      formElicitation: this.clientFormElicitation
+      formElicitation: this.clientFormElicitation,
+      clientUpdates: this.clientUpdates
     })
 
     // Fetch state + models once (parallel) to reduce startup latency.
@@ -1338,7 +1351,8 @@ export class PiAcpAgent {
         mcpServers: params.mcpServers ?? [],
         conn: this.conn,
         proc,
-        formElicitation: this.clientFormElicitation
+        formElicitation: this.clientFormElicitation,
+        clientUpdates: this.clientUpdates
       })
       this.freshForks.add(forkId)
       this.lastSessionCwd = params.cwd

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { PiAcpAgent } from "../lib/acp/agent.ts";
-import { PiAcpSession, toUsageUpdate } from "../lib/acp/session.ts";
+import { PiAcpSession, toUsageUpdate, type ClientUpdateSupport } from "../lib/acp/session.ts";
 import { API_KEY_METHOD, BROWSER_SIGN_IN, configureAcp } from "../lib/acp/nusacode.ts";
 import { PastedRedirects, signInForAcp, type SignInClient } from "../lib/acp/sign-in.ts";
 import { COST_STATUS_KEY, MODE_STATUS_KEY, costStatus, parseCostStatus } from "../lib/acp/status.ts";
@@ -112,9 +112,17 @@ function agentWith(client: ReturnType<typeof fakeClient>, proc: ReturnType<typeo
   const agent = new PiAcpAgent(client as never);
   const created: string[] = [];
   (agent as unknown as { sessions: unknown }).sessions = {
-    async create(params: { cwd: string }) {
+    async create(params: { cwd: string; clientUpdates?: ClientUpdateSupport }) {
       created.push(params.cwd);
-      return new PiAcpSession({ sessionId: "s1", cwd: params.cwd, mcpServers: [], proc: proc as never, conn: client as never, announced: false });
+      return new PiAcpSession({
+        sessionId: "s1",
+        cwd: params.cwd,
+        mcpServers: [],
+        proc: proc as never,
+        conn: client as never,
+        announced: false,
+        clientUpdates: params.clientUpdates,
+      });
     },
     close() {},
     maybeGet() {
@@ -391,4 +399,81 @@ test("`nusacode acp` speaks ACP on stdio and asks for sign-in when there is no k
   const created = await call(2, "session/new", { cwd: root, mcpServers: [] });
   assert.equal((created.error as { code: number }).code, -32000);
   assert.deepEqual(stray, [], "nothing but protocol on stdout");
+});
+
+/** pi's events for an attempt that timed out, was retried, and then answered "ok". */
+function retriedReply(proc: ReturnType<typeof fakeProc>) {
+  proc.emit({ type: "auto_retry_start", attempt: 1, maxAttempts: 3, delayMs: 2000, errorMessage: "Request timed out." });
+  proc.emit({ type: "message_start", message: { role: "assistant" } });
+  proc.emit({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "ok" } });
+  proc.emit({ type: "auto_retry_end", success: true, attempt: 1 });
+}
+
+const answerText = (client: ReturnType<typeof fakeClient>) =>
+  client.updates
+    .filter((u) => u.update.sessionUpdate === "agent_message_chunk")
+    .map((u) => (u.update.content as { text: string }).text)
+    .join("");
+
+test("retry notices never end up in the answer, even for a client without notices", async () => {
+  const client = fakeClient();
+  const proc = fakeProc();
+  new PiAcpSession({ sessionId: "s1", cwd: root, mcpServers: [], proc: proc as never, conn: client as never });
+  retriedReply(proc);
+  await settle();
+  assert.equal(answerText(client), "ok");
+  const thoughts = client.updates.filter((u) => u.update.sessionUpdate === "agent_thought_chunk").map((u) => u.update);
+  assert.deepEqual(
+    thoughts.map((u) => (u.content as { text: string }).text.trim()),
+    ["Retrying (attempt 1/3, waiting 2s)... Request timed out.", "Retry finished, resuming."],
+  );
+  assert.deepEqual(thoughts[0]._meta, { nusacode: { notice: "retry" } });
+});
+
+test("a client that advertises notices and compaction gets those updates instead", async (t) => {
+  home(t, "nsk_env");
+  const client = fakeClient();
+  const proc = fakeProc();
+  const { agent } = agentWith(client, proc);
+  await agent.initialize({ protocolVersion: 1, clientCapabilities: { session: { notices: {}, compaction: {} } } } as never);
+  await agent.newSession({ cwd: root, mcpServers: [] });
+  await settle();
+  client.updates.length = 0;
+
+  retriedReply(proc);
+  proc.emit({ type: "compaction_start", reason: "threshold" });
+  proc.emit({ type: "compaction_end", reason: "threshold", result: { summary: "Fixed the login bug." }, aborted: false, willRetry: false });
+  proc.emit({ type: "compaction_start", reason: "overflow" });
+  proc.emit({ type: "compaction_end", reason: "overflow", result: undefined, aborted: false, willRetry: false, errorMessage: "boom" });
+  await settle();
+
+  assert.equal(answerText(client), "ok");
+  assert.equal(client.updates.filter((u) => u.update.sessionUpdate === "agent_thought_chunk").length, 0);
+  assert.deepEqual(
+    client.updates.filter((u) => u.update.sessionUpdate === "notice").map((u) => u.update),
+    [
+      {
+        sessionUpdate: "notice",
+        severity: "warning",
+        title: "Retrying (attempt 1/3, waiting 2s)...",
+        description: "Request timed out.",
+        _meta: { nusacode: { notice: "retry" } },
+      },
+      { sessionUpdate: "notice", severity: "info", title: "Retry finished, resuming.", _meta: { nusacode: { notice: "retry" } } },
+    ],
+  );
+  assert.deepEqual(
+    client.updates.filter((u) => u.update.sessionUpdate === "compaction_update").map((u) => u.update),
+    [
+      { sessionUpdate: "compaction_update", compactionId: "compaction-1", status: "in_progress" },
+      {
+        sessionUpdate: "compaction_update",
+        compactionId: "compaction-1",
+        status: "completed",
+        summary: [{ type: "text", text: "Fixed the login bug." }],
+      },
+      { sessionUpdate: "compaction_update", compactionId: "compaction-2", status: "in_progress" },
+      { sessionUpdate: "compaction_update", compactionId: "compaction-2", status: "failed", error: "boom" },
+    ],
+  );
 });

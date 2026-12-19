@@ -1,7 +1,8 @@
 // Adapted from pi-acp src/acp/session.ts (MIT, see NOTICE).
 // NusaCode: usage_update carries the meter's rupiah cost instead of pi's dollar cost (which is zero
 // for NusaGate models), and the session follows plan.ts's mode, which agent.ts offers as ACP
-// session modes. Both arrive as statuses; see status.ts.
+// session modes. Both arrive as statuses; see status.ts. Retry, compaction and queue notices go out
+// as ACP notices (or compaction updates) instead of answer text.
 import type {
   ContentBlock,
   McpServer,
@@ -49,12 +50,20 @@ import {
   type SessionCost
 } from './status.ts'
 
+/**
+ * NusaCode: which of ACP's status-only updates the client advertised at initialize
+ * (`clientCapabilities.session.notices` and `.compaction`). Shared by reference, like
+ * FormElicitationSupport, so sessions see what the latest initialize said.
+ */
+export type ClientUpdateSupport = { notices: boolean; compaction: boolean }
+
 type SessionCreateParams = {
   cwd: string
   mcpServers: McpServer[]
   conn: AcpClient
   piCommand?: string
   formElicitation?: FormElicitationSupport
+  clientUpdates?: ClientUpdateSupport
 }
 
 export type StopReason = 'end_turn' | 'max_tokens' | 'cancelled'
@@ -303,7 +312,8 @@ export class SessionManager {
       conn: params.conn,
       autoTitle: true,
       announced: false,
-      formElicitation: params.formElicitation
+      formElicitation: params.formElicitation,
+      clientUpdates: params.clientUpdates
     })
 
     this.sessions.set(sessionId, session)
@@ -335,7 +345,8 @@ export class SessionManager {
       conn: params.conn,
       autoTitle: false,
       announced: false,
-      formElicitation: params.formElicitation
+      formElicitation: params.formElicitation,
+      clientUpdates: params.clientUpdates
     })
 
     this.sessions.set(sessionId, session)
@@ -366,6 +377,10 @@ export class PiAcpSession {
   private readonly conn: AcpClient
 
   private readonly formElicitation: FormElicitationSupport
+  private readonly clientUpdates: ClientUpdateSupport
+  // NusaCode: the automatic compaction pi is running, as the id of its compaction_update.
+  private compactionCount = 0
+  private currentCompactionId: string | null = null
 
   // Used to map abort semantics to ACP stopReason.
   // Applies to the currently running turn.
@@ -455,6 +470,7 @@ export class PiAcpSession {
     /** False until the client knows the session; see announce(). */
     announced?: boolean
     formElicitation?: FormElicitationSupport
+    clientUpdates?: ClientUpdateSupport
   }) {
     this.sessionId = opts.sessionId
     this.cwd = opts.cwd
@@ -465,6 +481,7 @@ export class PiAcpSession {
     this.announced = opts.announced ?? true
     if (this.announced) this.announcedSignal.resolve()
     this.formElicitation = opts.formElicitation ?? { enabled: false }
+    this.clientUpdates = opts.clientUpdates ?? { notices: false, compaction: false }
 
     this.unsubscribeEvents = this.proc.onEvent(ev => this.handlePiEvent(ev))
     this.unsubscribeExit = this.proc.onExit?.(error => this.fail(error)) ?? (() => {})
@@ -541,13 +558,7 @@ export class PiAcpSession {
 
         // Best-effort: notify client that a prompt was queued.
         // This doesn't work in Zed yet, needs to be revisited
-        this.emit({
-          sessionUpdate: 'agent_message_chunk',
-          content: {
-            type: 'text',
-            text: `Queued message (position ${this.turnQueue.length}).`
-          }
-        })
+        this.emitNotice(`Queued message (position ${this.turnQueue.length}).`, { kind: 'queue' })
 
         // Also publish queue depth via session info metadata.
         // This also not visible in the client
@@ -593,10 +604,7 @@ export class PiAcpSession {
       const queued = this.turnQueue.splice(0, this.turnQueue.length)
       for (const t of queued) t.resolve('cancelled')
 
-      this.emit({
-        sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text: 'Cleared queued prompts.' }
-      })
+      this.emitNotice('Cleared queued prompts.', { kind: 'queue' })
       this.emit({
         sessionUpdate: 'session_info_update',
         _meta: { piAcp: { queueDepth: 0, running: Boolean(this.pendingTurn) || this.untrackedRun } }
@@ -797,6 +805,48 @@ export class PiAcpSession {
     this.emitImmediate(update, customMessage)
   }
 
+  /**
+   * NusaCode: retry, compaction and queue notices describe the run, not the answer. pi-acp sent them
+   * as agent_message_chunk, so a retry during a reply was glued into it ("...Request timed
+   * out.okRetry finished, resuming."). ACP's `notice` update exists for this and T3 Code shows it
+   * as a status line, but a client may only get one after advertising `session.notices`. Anyone
+   * else gets an agent_thought_chunk, which Zed and T3 Code show in the reasoning block, apart from
+   * the answer. The blank lines keep it from running into reasoning streamed around it.
+   */
+  private emitNotice(
+    title: string,
+    opts: { kind: 'retry' | 'compaction' | 'queue'; description?: string; severity?: 'info' | 'warning' }
+  ): void {
+    const _meta = { nusacode: { notice: opts.kind } }
+    if (this.clientUpdates.notices) {
+      this.emit({
+        sessionUpdate: 'notice',
+        severity: opts.severity ?? 'info',
+        title,
+        ...(opts.description ? { description: opts.description } : {}),
+        _meta
+      })
+      return
+    }
+    const text = opts.description ? `${title} ${opts.description}` : title
+    this.emit({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: `\n\n${text}\n\n` }, _meta })
+  }
+
+  /** NusaCode: a compaction_update, for clients that advertised `session.compaction`. */
+  private emitCompaction(
+    compactionId: string,
+    status: 'in_progress' | 'completed' | 'failed' | 'cancelled',
+    extra: { summary?: string; error?: string } = {}
+  ): void {
+    this.emit({
+      sessionUpdate: 'compaction_update',
+      compactionId,
+      status,
+      ...(extra.summary ? { summary: [{ type: 'text', text: extra.summary }] } : {}),
+      ...(extra.error ? { error: extra.error } : {})
+    })
+  }
+
   private async flushEmits(): Promise<void> {
     this.flushDeltaBuffer()
     await this.lastEmit
@@ -894,10 +944,7 @@ export class PiAcpSession {
   private startNextQueuedTurn(): void {
     const next = this.turnQueue.shift()
     if (next) {
-      this.emit({
-        sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text: `Starting queued message. (${this.turnQueue.length} remaining)` }
-      })
+      this.emitNotice(`Starting queued message. (${this.turnQueue.length} remaining)`, { kind: 'queue' })
       this.startTurn(next)
     } else {
       this.emit({
@@ -1378,10 +1425,8 @@ export class PiAcpSession {
       }
 
       case 'auto_retry_start': {
-        this.emit({
-          sessionUpdate: 'agent_message_chunk',
-          content: { type: 'text', text: formatAutoRetryMessage(ev) } satisfies ContentBlock
-        })
+        const { title, description } = autoRetryNotice(ev)
+        this.emitNotice(title, { kind: 'retry', description, severity: 'warning' })
         break
       }
 
@@ -1403,23 +1448,19 @@ export class PiAcpSession {
           break
         }
         if (ev.success !== true) break
-        this.emit({
-          sessionUpdate: 'agent_message_chunk',
-          content: { type: 'text', text: 'Retry finished, resuming.' } satisfies ContentBlock
-        })
+        this.emitNotice('Retry finished, resuming.', { kind: 'retry' })
         break
       }
 
       case 'compaction_start':
       case 'auto_compaction_start': {
         if (ev.reason === 'manual') break
-        this.emit({
-          sessionUpdate: 'agent_message_chunk',
-          content: {
-            type: 'text',
-            text: 'Context nearing limit, running automatic compaction...'
-          } satisfies ContentBlock
-        })
+        if (this.clientUpdates.compaction) {
+          this.currentCompactionId = `compaction-${++this.compactionCount}`
+          this.emitCompaction(this.currentCompactionId, 'in_progress')
+          break
+        }
+        this.emitNotice('Context nearing limit, running automatic compaction...', { kind: 'compaction' })
         break
       }
 
@@ -1427,21 +1468,28 @@ export class PiAcpSession {
       case 'auto_compaction_end': {
         this.usageVersion++
         if (ev.reason === 'manual') break
+        // A client that got the start must see the end too, or it shows the compaction running forever.
+        const compactionId = this.currentCompactionId
+        this.currentCompactionId = null
         if (ev.aborted === true) {
+          if (compactionId) this.emitCompaction(compactionId, 'cancelled')
           if (this.pendingTurn) this.pendingTurn.error = toPromptError('Compaction was cancelled.')
           break
         }
         if (typeof ev.errorMessage === 'string' || ev.result === null) {
+          if (compactionId) this.emitCompaction(compactionId, 'failed', { error: stringProp(ev, 'errorMessage') ?? undefined })
           if (this.pendingTurn) this.pendingTurn.error = toPromptError(ev.errorMessage)
           break
         }
+        if (compactionId) {
+          const result = ev.result && typeof ev.result === 'object' ? (ev.result as Record<string, unknown>) : null
+          const summary = (result && stringProp(result, 'summary')) ?? undefined
+          this.emitCompaction(compactionId, 'completed', { summary })
+          break
+        }
         if (!ev.result) break
-        this.emit({
-          sessionUpdate: 'agent_message_chunk',
-          content: {
-            type: 'text',
-            text: 'Automatic compaction finished; context was summarized to continue the session.'
-          } satisfies ContentBlock
+        this.emitNotice('Automatic compaction finished; context was summarized to continue the session.', {
+          kind: 'compaction'
         })
         break
       }
@@ -1713,21 +1761,21 @@ function optionIndex(optionId: string): number | null {
   return Number.isSafeInteger(index) && index >= 0 && String(index) === rawIndex ? index : null
 }
 
-function formatAutoRetryMessage(ev: PiRpcEvent): string {
+// NusaCode: split into a title and the reason, which ACP notices keep apart.
+function autoRetryNotice(ev: PiRpcEvent): { title: string; description?: string } {
   const attempt = Number(ev.attempt)
   const maxAttempts = Number(ev.maxAttempts)
   const delayMs = Number(ev.delayMs)
-  const reason = stringProp(ev, 'errorMessage')?.trim()
-  const suffix = reason ? ` ${reason}` : ''
+  const description = stringProp(ev, 'errorMessage')?.trim() || undefined
 
   if (!Number.isFinite(attempt) || !Number.isFinite(maxAttempts) || !Number.isFinite(delayMs)) {
-    return `Retrying...${suffix}`
+    return { title: 'Retrying...', description }
   }
 
   let delaySeconds = Math.round(delayMs / 1000)
   if (delayMs > 0 && delaySeconds === 0) delaySeconds = 1
 
-  return `Retrying (attempt ${attempt}/${maxAttempts}, waiting ${delaySeconds}s)...${suffix}`
+  return { title: `Retrying (attempt ${attempt}/${maxAttempts}, waiting ${delaySeconds}s)...`, description }
 }
 
 export function toToolKind(toolName: string): ToolKind {

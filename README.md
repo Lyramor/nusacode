@@ -201,6 +201,11 @@ A client that bundles NusaCode can run `node /path/to/nusacode/bin/nusacode.js a
 - **Cost.** Each `usage_update` carries the session's cost so far as `{ "amount": 1234, "currency": "IDR" }`, the
   same rupiah as the status bar, subagents included. `_meta.nusacode.minimum` is set when some replies had no price,
   where the status bar shows `≥`.
+- **Notices.** Retries ("Retrying (attempt 1/3, waiting 2s)..."), automatic compaction and the prompt queue are
+  reported apart from the answer. A client that advertises `session.notices` gets them as `notice` updates, and one
+  that advertises `session.compaction` gets compaction as `compaction_update`, with the summary when it is done. Other
+  clients get them as `agent_thought_chunk`, shown with the model's reasoning. Each carries `_meta.nusacode.notice`
+  (`retry`, `compaction` or `queue`).
 - **Modes.** The client's mode picker switches between Default, Plan and Ask, the same as `/plan`, `/plan off` and
   `/plan ask`. The thinking level is a separate option.
 
