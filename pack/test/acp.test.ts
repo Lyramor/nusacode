@@ -1,0 +1,394 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { PiAcpAgent } from "../lib/acp/agent.ts";
+import { PiAcpSession, toUsageUpdate } from "../lib/acp/session.ts";
+import { API_KEY_METHOD, BROWSER_SIGN_IN, configureAcp } from "../lib/acp/nusacode.ts";
+import { PastedRedirects, signInForAcp, type SignInClient } from "../lib/acp/sign-in.ts";
+import { COST_STATUS_KEY, MODE_STATUS_KEY, costStatus, parseCostStatus } from "../lib/acp/status.ts";
+import { forgetApiKey, hasApiKey, saveApiKey, savedApiKey } from "../lib/credentials.ts";
+
+const root = join(import.meta.dirname, "..", "..");
+const launcher = join(root, "bin", "nusacode.js");
+const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
+
+type Update = { sessionId: string; update: Record<string, unknown> };
+
+/** The client side, recording what the server sends it. */
+function fakeClient() {
+  const updates: Update[] = [];
+  const elicitations: Record<string, unknown>[] = [];
+  const completed: string[] = [];
+  let answer: (params: Record<string, unknown>) => Promise<Record<string, unknown>> = async () => ({ action: "accept" });
+  return {
+    updates,
+    elicitations,
+    completed,
+    answerWith(next: typeof answer) {
+      answer = next;
+    },
+    async sessionUpdate(params: Update) {
+      updates.push(params);
+    },
+    async requestPermission() {
+      return { outcome: { outcome: "cancelled" } };
+    },
+    async createElicitation(params: Record<string, unknown>) {
+      elicitations.push(params);
+      return answer(params);
+    },
+    async completeElicitation(params: { elicitationId: string }) {
+      completed.push(params.elicitationId);
+    },
+  };
+}
+
+/** A temp NusaCode home, configured as the server's, with NUSAGATE_API_KEY out of the way. */
+function home(t: { after(fn: () => void): void }, key?: string): string {
+  const dir = mkdtempSync(join(tmpdir(), "nusacode-acp-"));
+  const saved = process.env.NUSAGATE_API_KEY;
+  delete process.env.NUSAGATE_API_KEY;
+  if (key) process.env.NUSAGATE_API_KEY = key;
+  configureAcp({ home: dir });
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true });
+    if (saved === undefined) delete process.env.NUSAGATE_API_KEY;
+    else process.env.NUSAGATE_API_KEY = saved;
+  });
+  return dir;
+}
+
+/** A session's pi process, answering RPC calls from canned data. */
+function fakeProc(opts: { models?: unknown[]; model?: unknown } = {}) {
+  const handlers: Array<(ev: Record<string, unknown>) => void> = [];
+  const calls: unknown[][] = [];
+  let model = opts.model ?? { provider: "nusagate", id: "deepseek-v4.1-flash", name: "DeepSeek" };
+  const proc = {
+    calls,
+    emit(ev: Record<string, unknown>) {
+      for (const handler of handlers) handler(ev);
+    },
+    onEvent(handler: (ev: Record<string, unknown>) => void) {
+      handlers.push(handler);
+      return () => {};
+    },
+    onExit() {
+      return () => {};
+    },
+    async getState() {
+      return { sessionId: "s1", thinkingLevel: "medium", model };
+    },
+    async getAvailableModels() {
+      return { models: opts.models ?? [model] };
+    },
+    async getAvailableThinkingLevels() {
+      return ["off", "medium"];
+    },
+    async setModel(provider: string, id: string) {
+      calls.push(["setModel", provider, id]);
+      model = { provider, id, name: id };
+    },
+    async prompt(message: string) {
+      calls.push(["prompt", message]);
+      return "handled";
+    },
+    async getSessionStats() {
+      return { contextUsage: { tokens: 100, contextWindow: 1000 }, cost: 0 };
+    },
+    async getCommands() {
+      return { commands: [] };
+    },
+    async sendExtensionUiResponse() {},
+    dispose() {},
+  };
+  return proc;
+}
+
+function agentWith(client: ReturnType<typeof fakeClient>, proc: ReturnType<typeof fakeProc>) {
+  const agent = new PiAcpAgent(client as never);
+  const created: string[] = [];
+  (agent as unknown as { sessions: unknown }).sessions = {
+    async create(params: { cwd: string }) {
+      created.push(params.cwd);
+      return new PiAcpSession({ sessionId: "s1", cwd: params.cwd, mcpServers: [], proc: proc as never, conn: client as never, announced: false });
+    },
+    close() {},
+    maybeGet() {
+      return undefined;
+    },
+    disposeAll() {},
+  };
+  return { agent, created };
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+test("initialize names NusaCode and offers NusaGate sign-in and the API key variable", async (t) => {
+  home(t);
+  const { agent } = agentWith(fakeClient(), fakeProc());
+  const init = await agent.initialize({ protocolVersion: 1, clientCapabilities: {} } as never);
+  assert.deepEqual(init.agentInfo, { name: "nusacode", title: "NusaCode", version });
+  assert.deepEqual(
+    init.authMethods?.map((method) => method.id),
+    [BROWSER_SIGN_IN, API_KEY_METHOD],
+  );
+  const env = init.authMethods?.[1] as unknown as { type: string; vars: { name: string; secret: boolean }[] };
+  assert.equal(env.type, "env_var");
+  assert.deepEqual(env.vars.map((v) => [v.name, v.secret]), [["NUSAGATE_API_KEY", true]]);
+  assert.deepEqual(init.agentCapabilities?.auth, { logout: {} });
+});
+
+test("session/new without a key fails with auth_required before starting NusaCode", async (t) => {
+  home(t);
+  const { agent, created } = agentWith(fakeClient(), fakeProc());
+  await assert.rejects(agent.newSession({ cwd: root, mcpServers: [] }), (err: { code?: number; data?: { authMethods?: { id: string }[] } }) => {
+    assert.equal(err.code, -32000);
+    assert.deepEqual(err.data?.authMethods?.map((m) => m.id), [BROWSER_SIGN_IN, API_KEY_METHOD]);
+    return true;
+  });
+  assert.deepEqual(created, [], "no process was started");
+});
+
+test("a key from the environment or auth.json lets a session start", async (t) => {
+  home(t, "nsk_env");
+  const { agent, created } = agentWith(fakeClient(), fakeProc());
+  const session = await agent.newSession({ cwd: root, mcpServers: [] });
+  assert.equal(session.sessionId, "s1");
+  assert.deepEqual(created, [root]);
+
+  const dir = mkdtempSync(join(tmpdir(), "nusacode-acp-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.equal(hasApiKey(dir, {}), false);
+  writeFileSync(join(dir, "auth.json"), JSON.stringify({ nusagate: { type: "oauth", access: "nsk_login", refresh: "x", expires: 1 } }));
+  assert.equal(savedApiKey(dir), "nsk_login", "pi's /login shape counts");
+  assert.equal(hasApiKey(dir, {}), true);
+});
+
+test("only NusaGate models are offered, and a session on another provider moves to the default", async (t) => {
+  const dir = home(t, "nsk_env");
+  writeFileSync(join(dir, "settings.json"), JSON.stringify({ defaultProvider: "nusagate", defaultModel: "kimi-k3" }));
+  const proc = fakeProc({
+    model: { provider: "anthropic", id: "claude", name: "Claude" },
+    models: [
+      { provider: "nusagate", id: "deepseek-v4.1-flash", name: "DeepSeek" },
+      { provider: "anthropic", id: "claude", name: "Claude" },
+      { provider: "nusagate", id: "kimi-k3", name: "Kimi" },
+      { provider: "nusagate", id: "unknown", name: "unknown" },
+    ],
+  });
+  const { agent } = agentWith(fakeClient(), proc);
+  const session = await agent.newSession({ cwd: root, mcpServers: [] });
+  assert.deepEqual(proc.calls[0], ["setModel", "nusagate", "kimi-k3"]);
+  assert.deepEqual(
+    session.models?.availableModels.map((m) => m.modelId),
+    ["nusagate/deepseek-v4.1-flash", "nusagate/kimi-k3"],
+  );
+  assert.equal(session.models?.currentModelId, "nusagate/kimi-k3");
+
+  (agent as unknown as { restoreSession: () => Promise<unknown> }).restoreSession = async () => ({ proc, sessionId: "s1" });
+  await assert.rejects(
+    agent.setSessionConfigOption({ sessionId: "s1", configId: "model", value: "anthropic/claude" } as never),
+    (err: { code?: number; data?: unknown }) => err.code === -32602 && /Unknown modelId/.test(String(err.data)),
+  );
+});
+
+test("session/new with no NusaGate model at all asks for sign-in", async (t) => {
+  home(t, "nsk_env");
+  const { agent } = agentWith(fakeClient(), fakeProc({ models: [{ provider: "anthropic", id: "claude" }], model: null }));
+  await assert.rejects(agent.newSession({ cwd: root, mcpServers: [] }), { code: -32000 });
+});
+
+test("usage_update carries the meter's rupiah, and only once there is some", () => {
+  const stats = { contextUsage: { tokens: 5000, contextWindow: 1_000_000 }, cost: 0.5 };
+  assert.deepEqual(toUsageUpdate(stats), { sessionUpdate: "usage_update", used: 5000, size: 1_000_000 }, "pi's dollars are ignored");
+  assert.deepEqual(toUsageUpdate(stats, { idr: 0, minimum: false }), { sessionUpdate: "usage_update", used: 5000, size: 1_000_000 });
+  assert.deepEqual(toUsageUpdate(stats, { idr: 1234, minimum: false }), {
+    sessionUpdate: "usage_update",
+    used: 5000,
+    size: 1_000_000,
+    cost: { amount: 1234, currency: "IDR" },
+  });
+  assert.deepEqual(toUsageUpdate(stats, { idr: 6, minimum: true })?.cost, {
+    amount: 6,
+    currency: "IDR",
+    _meta: { nusacode: { minimum: true } },
+  });
+  assert.equal(toUsageUpdate({ contextUsage: { tokens: null, contextWindow: 10 } }, { idr: 5, minimum: false }), null);
+
+  assert.deepEqual(parseCostStatus(costStatus({ idr: 1234.4, minimum: true })), { idr: 1234, minimum: true });
+  assert.equal(parseCostStatus("Rp 1.234"), null);
+  assert.equal(parseCostStatus(undefined), null);
+});
+
+test("a session reports the meter's cost status as usage_update, and plan.ts's mode as its mode", async () => {
+  const client = fakeClient();
+  const proc = fakeProc();
+  const session = new PiAcpSession({ sessionId: "s1", cwd: root, mcpServers: [], proc: proc as never, conn: client as never });
+  proc.emit({ type: "extension_ui_request", id: "1", method: "setStatus", statusKey: COST_STATUS_KEY, statusText: costStatus({ idr: 42, minimum: false }) });
+  proc.emit({ type: "extension_ui_request", id: "2", method: "setStatus", statusKey: "nusa-meter", statusText: "nusa · Rp 42" });
+  proc.emit({ type: "extension_ui_request", id: "3", method: "setStatus", statusKey: MODE_STATUS_KEY, statusText: "ask" });
+  await settle();
+  const kinds = client.updates.map((u) => u.update);
+  assert.deepEqual(kinds.find((u) => u.sessionUpdate === "usage_update")?.cost, { amount: 42, currency: "IDR" });
+  assert.deepEqual(kinds.filter((u) => u.sessionUpdate === "current_mode_update"), [{ sessionUpdate: "current_mode_update", currentModeId: "ask" }]);
+  assert.equal(session.planMode, "ask");
+});
+
+test("session/set_mode runs /plan quietly and rejects modes NusaCode doesn't have", async (t) => {
+  home(t, "nsk_env");
+  const client = fakeClient();
+  const proc = fakeProc();
+  const session = new PiAcpSession({ sessionId: "s1", cwd: root, mcpServers: [], proc: proc as never, conn: client as never });
+  // plan.ts answers /plan with a notice, which must not show up as a reply.
+  proc.prompt = async (message: string) => {
+    proc.calls.push(["prompt", message]);
+    proc.emit({ type: "extension_ui_request", id: "n", method: "notify", message: "Plan mode is on" });
+    return "handled";
+  };
+  const { agent } = agentWith(client, proc);
+  (agent as unknown as { restoreSession: () => Promise<unknown> }).restoreSession = async () => session;
+
+  await agent.setSessionMode({ sessionId: "s1", modeId: "plan" });
+  await settle();
+  assert.deepEqual(proc.calls, [["prompt", "/plan plan"]]);
+  assert.equal(session.planMode, "plan");
+  assert.deepEqual(
+    client.updates.map((u) => u.update.sessionUpdate),
+    ["current_mode_update"],
+  );
+
+  await agent.setSessionMode({ sessionId: "s1", modeId: "default" });
+  assert.deepEqual(proc.calls.at(-1), ["prompt", "/plan off"]);
+  await assert.rejects(
+    agent.setSessionMode({ sessionId: "s1", modeId: "medium" }),
+    (err: { code?: number; data?: unknown }) => err.code === -32602 && /Unknown modeId/.test(String(err.data)),
+  );
+});
+
+test("browser sign-in shows the consent page through the client and saves the key like /setup", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "nusacode-acp-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "auth.json"), JSON.stringify({ other: { type: "api_key", key: "keep" } }));
+  const client = fakeClient();
+  const opened: string[] = [];
+  await signInForAcp({
+    client: client as unknown as SignInClient,
+    requestId: 7,
+    elicitation: { url: true, form: false },
+    pasted: new PastedRedirects(),
+    home: dir,
+    open: (url) => opened.push(url),
+    log: () => {},
+    signIn: async (show) => {
+      show("https://nusagate.com/dashboard/connect?x=1");
+      await settle();
+      return "nsk_signed_in";
+    },
+  });
+  assert.equal(client.elicitations.length, 1);
+  assert.equal(client.elicitations[0].mode, "url");
+  assert.equal(client.elicitations[0].requestId, 7);
+  assert.equal(client.elicitations[0].url, "https://nusagate.com/dashboard/connect?x=1");
+  assert.deepEqual(client.completed, [client.elicitations[0].elicitationId]);
+  assert.deepEqual(opened, [], "the client opened it, not us");
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "auth.json"), "utf8")), {
+    other: { type: "api_key", key: "keep" },
+    nusagate: { type: "api_key", key: "nsk_signed_in" },
+  });
+});
+
+test("without URL elicitation the browser is opened here, and a pasted redirect can finish the sign-in", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "nusacode-acp-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const client = fakeClient();
+  const pasted = new PastedRedirects();
+  const opened: string[] = [];
+  let manualGot: string | undefined;
+  await signInForAcp({
+    client: client as unknown as SignInClient,
+    requestId: 1,
+    elicitation: { url: false, form: false },
+    pasted,
+    home: dir,
+    open: (url) => opened.push(url),
+    log: () => {},
+    signIn: async (show, opts) => {
+      show("https://nusagate.com/dashboard/connect");
+      const manual = opts?.manual?.();
+      assert.equal(pasted.give("http://127.0.0.1:9/callback?code=c&state=s"), true);
+      manualGot = await manual;
+      return "nsk_pasted";
+    },
+  });
+  assert.deepEqual(opened, ["https://nusagate.com/dashboard/connect"]);
+  assert.equal(manualGot, "http://127.0.0.1:9/callback?code=c&state=s");
+  assert.equal(savedApiKey(dir), "nsk_pasted");
+  assert.equal(pasted.give("late"), false, "nobody is waiting any more");
+});
+
+test("a declined consent page cancels the sign-in with auth_required", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "nusacode-acp-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const client = fakeClient();
+  client.answerWith(async () => ({ action: "decline" }));
+  await assert.rejects(
+    signInForAcp({
+      client: client as unknown as SignInClient,
+      requestId: 1,
+      elicitation: { url: true, form: false },
+      pasted: new PastedRedirects(),
+      home: dir,
+      log: () => {},
+      signIn: (show, opts) =>
+        new Promise((_resolve, reject) => {
+          opts?.signal?.addEventListener("abort", () => reject(new Error("Sign-in cancelled")));
+          show("https://nusagate.com/dashboard/connect");
+        }),
+    }),
+    (err: { code?: number; message?: string }) => err.code === -32000 && /cancelled/.test(err.message ?? ""),
+  );
+  assert.equal(savedApiKey(dir), null);
+});
+
+test("logout forgets the saved key and nothing else", async (t) => {
+  const dir = home(t);
+  saveApiKey(dir, "nsk_saved");
+  writeFileSync(join(dir, "auth.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, "auth.json"), "utf8")), other: { type: "api_key", key: "keep" } }));
+  const { agent } = agentWith(fakeClient(), fakeProc());
+  await agent.logout();
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "auth.json"), "utf8")), { other: { type: "api_key", key: "keep" } });
+  assert.equal(forgetApiKey(dir), true, "forgetting twice is fine");
+});
+
+test("`nusacode acp` speaks ACP on stdio and asks for sign-in when there is no key", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "nusacode-acp-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { NUSAGATE_API_KEY: _key, ...env } = process.env;
+  const child = spawn(process.execPath, [launcher, "acp"], { env: { ...env, NUSACODE_HOME: dir }, stdio: ["pipe", "pipe", "pipe"] });
+  t.after(() => child.kill());
+  const replies = new Map<number, (msg: Record<string, unknown>) => void>();
+  const stray: string[] = [];
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    try {
+      const msg = JSON.parse(line);
+      replies.get(msg.id)?.(msg);
+    } catch {
+      stray.push(line);
+    }
+  });
+  const call = (id: number, method: string, params: unknown) =>
+    new Promise<Record<string, unknown>>((resolve) => {
+      replies.set(id, resolve);
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    });
+
+  const init = await call(1, "initialize", { protocolVersion: 1, clientCapabilities: {} });
+  assert.deepEqual((init.result as { agentInfo: unknown }).agentInfo, { name: "nusacode", title: "NusaCode", version });
+  const created = await call(2, "session/new", { cwd: root, mcpServers: [] });
+  assert.equal((created.error as { code: number }).code, -32000);
+  assert.deepEqual(stray, [], "nothing but protocol on stdout");
+});

@@ -1,3 +1,4 @@
+// From pi-acp src/acp/translate/prompt.ts (MIT, see NOTICE). NusaCode: unchanged.
 import type { ContentBlock } from '@agentclientprotocol/sdk/unstable'
 
 export type PiImage = {

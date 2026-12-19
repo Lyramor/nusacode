@@ -1,6 +1,10 @@
+// Adapted from pi-acp src/acp/pi-settings.ts (MIT, see NOTICE).
+// NusaCode: settings and sessions come from the NusaCode home; quietStartup accepts NusaCode's
+// "header" value.
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { acpOptions } from './nusacode.ts'
 
 function isObject(x: unknown): x is Record<string, unknown> {
   return Boolean(x) && typeof x === 'object' && !Array.isArray(x)
@@ -49,8 +53,8 @@ export function expandHome(path: string): string {
 }
 
 export function getAgentDir(): string {
-  const dir = process.env.PI_CODING_AGENT_DIR
-  return dir ? resolve(expandHome(dir)) : join(homedir(), '.pi', 'agent')
+  // NusaCode: the launcher points pi at NUSACODE_HOME, so that is where its settings and sessions are.
+  return acpOptions().home
 }
 
 /**
@@ -79,6 +83,8 @@ export function getQuietStartup(cwd: string): boolean {
 
   const direct = merged.quietStartup
   if (typeof direct === 'boolean') return direct
+  // NusaCode: its default, "header", keeps the terminal's startup to one line; an editor gets none.
+  if (typeof direct === 'string') return true
 
   // Back-compat: some versions used quietStart
   const legacy = (merged as any).quietStart

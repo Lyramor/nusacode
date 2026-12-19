@@ -18,6 +18,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { judge, modeNotice, parseMode, statusText, summaryShown, type AgentTools, type Mode } from "../lib/plan-mode.ts";
 import { messages } from "../lib/i18n.ts";
+import { MODE_STATUS_KEY, forAcp } from "../lib/acp/status.ts";
 import { loadAgents } from "./subagents.ts";
 
 const t = messages(
@@ -61,6 +62,8 @@ export default function plan(pi: ExtensionAPI) {
   function setMode(next: Mode, ctx: ExtensionContext, tell: boolean): void {
     mode = next;
     ctx.ui.setStatus(STATUS_KEY, statusText(mode));
+    // `nusacode acp` shows this as the session's mode, including when "stop asking" turns ask mode off.
+    if (forAcp()) ctx.ui.setStatus(MODE_STATUS_KEY, mode);
     if (tell) pi.sendMessage({ customType: "nusacode-mode", content: modeNotice(mode), display: false }, { deliverAs: "nextTurn" });
   }
 

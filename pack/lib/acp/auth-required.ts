@@ -1,5 +1,7 @@
-import { RequestError } from '@agentclientprotocol/sdk/unstable'
-import { getAuthMethods } from './auth.js'
+// Adapted from pi-acp src/acp/auth-required.ts (MIT, see NOTICE).
+// NusaCode: the error offers NusaGate sign-in, with NusaCode's wording.
+import type { RequestError } from '@agentclientprotocol/sdk/unstable'
+import { authRequired } from './nusacode.ts'
 
 /**
  * Best-effort detection of missing credentials / not-configured errors from pi/providers.
@@ -27,11 +29,5 @@ export function maybeAuthRequiredError(err: unknown): RequestError | null {
   const hit = patterns.some(p => s.includes(p))
   if (!hit) return null
 
-  // Include terminal auth method options in error data.
-  return RequestError.authRequired(
-    {
-      authMethods: getAuthMethods()
-    },
-    'Configure an API key or log in with an OAuth provider.'
-  )
+  return authRequired()
 }

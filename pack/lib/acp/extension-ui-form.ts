@@ -1,3 +1,4 @@
+// From pi-acp src/acp/extension-ui-form.ts (MIT, see NOTICE). NusaCode: unchanged.
 import type { CreateElicitationRequest, ElicitationFormMode } from '@agentclientprotocol/sdk/unstable'
 
 /** Whether the client renders form elicitation. Shared by all sessions, so one -32601 turns it off. */

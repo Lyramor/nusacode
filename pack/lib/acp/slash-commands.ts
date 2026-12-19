@@ -1,3 +1,4 @@
+// From pi-acp src/acp/slash-commands.ts (MIT, see NOTICE). NusaCode: unchanged.
 /** Splits built-in command arguments, honouring single and double quotes. */
 export function parseCommandArgs(argsString: string): string[] {
   const args: string[] = []

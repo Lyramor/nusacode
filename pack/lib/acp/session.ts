@@ -1,3 +1,7 @@
+// Adapted from pi-acp src/acp/session.ts (MIT, see NOTICE).
+// NusaCode: usage_update carries the meter's rupiah cost instead of pi's dollar cost (which is zero
+// for NusaGate models), and the session follows plan.ts's mode, which agent.ts offers as ACP
+// session modes. Both arrive as statuses; see status.ts.
 import type {
   ContentBlock,
   McpServer,
@@ -8,7 +12,7 @@ import type {
   ToolKind
 } from '@agentclientprotocol/sdk/unstable'
 import { RequestError } from '@agentclientprotocol/sdk/unstable'
-import type { AcpClient } from './connection.js'
+import type { AcpClient } from './connection.ts'
 import { readFileSync } from 'node:fs'
 import { isAbsolute, resolve as resolvePath } from 'node:path'
 import {
@@ -17,10 +21,10 @@ import {
   SESSION_STATS_TIMEOUT_MS,
   type PiRpcEvent,
   type PiSessionStats
-} from '../pi-rpc/process.js'
-import { toPromptError } from './prompt-error.js'
-import { buildExtensionUiForm, type FormElicitationSupport } from './extension-ui-form.js'
-import { SessionStore } from './session-store.js'
+} from './pi-rpc/process.ts'
+import { toPromptError } from './prompt-error.ts'
+import { buildExtensionUiForm, type FormElicitationSupport } from './extension-ui-form.ts'
+import { SessionStore } from './session-store.ts'
 import {
   bashCommand,
   bashExitCode,
@@ -31,9 +35,19 @@ import {
   bashTerminalInfoMeta,
   bashTerminalOutputMeta,
   isBashTool
-} from './translate/bash.js'
-import { toolResultToText } from './translate/pi-tools.js'
-import { displayedCustomMessageText, isSavedCustomMessage } from './translate/pi-messages.js'
+} from './translate/bash.ts'
+import { toolResultToText } from './translate/pi-tools.ts'
+import { displayedCustomMessageText, isSavedCustomMessage } from './translate/pi-messages.ts'
+import {
+  COST_STATUS_KEY,
+  MODE_STATUS_KEY,
+  acpCost,
+  modeId,
+  parseCostStatus,
+  parseModeStatus,
+  type PlanMode,
+  type SessionCost
+} from './status.ts'
 
 type SessionCreateParams = {
   cwd: string
@@ -79,22 +93,22 @@ const METHOD_NOT_FOUND = -32601
  * reports no trustworthy token count (e.g. `tokens: null` right after compaction) or
  * the values are not usable integers.
  *
- * `stats.cost` is pi's cumulative session cost. Pi prices models in US dollars per million
- * tokens (see pi's docs/rpc-commands.md, "Costs are in US dollars per million tokens"), so it
- * is reported as USD. Like pi's footer, a zero cost (e.g. unpriced local models) is omitted, as is
- * a missing or unusable one.
+ * NusaCode: the cost is the meter's: whole rupiah, subagents included, as `currency: 'IDR'`.
+ * pi's own `stats.cost` is in dollars and stays zero, because NusaGate models carry no dollar
+ * price. Like the meter's status bar before the first priced reply, a zero cost is omitted.
  */
-function toUsageUpdate(stats: PiSessionStats | null | undefined): SessionUpdate | null {
+export function toUsageUpdate(
+  stats: PiSessionStats | null | undefined,
+  cost: SessionCost | null = null
+): SessionUpdate | null {
   const used = stats?.contextUsage?.tokens
   const size = stats?.contextUsage?.contextWindow
 
   if (typeof used !== 'number' || !Number.isSafeInteger(used) || used < 0) return null
   if (typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0) return null
 
-  const cost = stats?.cost
-  if (typeof cost !== 'number' || !Number.isFinite(cost) || cost <= 0)
-    return { sessionUpdate: 'usage_update', used, size }
-  return { sessionUpdate: 'usage_update', used, size, cost: { amount: cost, currency: 'USD' } }
+  if (!cost || cost.idr <= 0) return { sessionUpdate: 'usage_update', used, size }
+  return { sessionUpdate: 'usage_update', used, size, cost: acpCost(cost) }
 }
 
 async function waitAtMost(promise: Promise<void>, ms: number): Promise<void> {
@@ -409,6 +423,11 @@ export class PiAcpSession {
   private static readonly deltaFlushMaxChars = 16 * 1024
 
   private lastUsageUpdate: string | null = null
+  // NusaCode: the session's rupiah cost and plan mode, as meter.ts and plan.ts last reported them.
+  private sessionCost: SessionCost | null = null
+  planMode: PlanMode = 'off'
+  // Set while agent.ts switches the mode, so plan.ts's "Plan mode is on" note isn't shown as a reply.
+  private quietNotices = 0
   private usageRequestsRunning = false
   private usageWaiters: Array<() => void> = []
   // Bumped when the context changes; a stats request started at the current version is current.
@@ -597,6 +616,40 @@ export class PiAcpSession {
 
     // Abort the currently running turn (if any). If nothing is running, this is a no-op.
     await Promise.all([cleared, this.proc.abort()])
+  }
+
+  /** NusaCode: switches plan.ts's mode with `/plan`, which works even while a turn runs. */
+  async setPlanMode(mode: PlanMode): Promise<void> {
+    if (this.planMode === mode) return
+    this.quietNotices++
+    try {
+      await this.proc.prompt(`/plan ${mode}`)
+    } finally {
+      this.quietNotices--
+    }
+    // plan.ts reports the new mode as a status, which takes the same path as one typed in the chat.
+    this.takeMode(mode)
+  }
+
+  /** NusaCode: a cost or mode status from meter.ts or plan.ts. Other statuses are for a terminal. */
+  private takeStatus(ev: PiRpcEvent): void {
+    const key = stringProp(ev, 'statusKey')
+    if (key === COST_STATUS_KEY) {
+      const cost = parseCostStatus(ev.statusText)
+      if (!cost) return
+      this.sessionCost = cost
+      this.usageVersion++
+      void this.refreshContextUsage()
+    } else if (key === MODE_STATUS_KEY) {
+      const mode = parseModeStatus(ev.statusText)
+      if (mode) this.takeMode(mode)
+    }
+  }
+
+  private takeMode(mode: PlanMode): void {
+    if (this.planMode === mode) return
+    this.planMode = mode
+    this.emit({ sessionUpdate: 'current_mode_update', currentModeId: modeId(mode) })
   }
 
   async setSessionName(name: string): Promise<void> {
@@ -800,7 +853,7 @@ export class PiAcpSession {
     try {
       // Older/stubbed pi processes may not expose the stats RPC at all.
       if (typeof this.proc.getSessionStats !== 'function') return
-      const update = toUsageUpdate(await this.proc.getSessionStats(SESSION_STATS_TIMEOUT_MS))
+      const update = toUsageUpdate(await this.proc.getSessionStats(SESSION_STATS_TIMEOUT_MS), this.sessionCost)
       const key = update && JSON.stringify(update)
       if (!update || key === this.lastUsageUpdate) return
       this.lastUsageUpdate = key
@@ -1471,6 +1524,7 @@ export class PiAcpSession {
     if (!id) {
       return
     }
+    if (method === 'setStatus') this.takeStatus(ev)
     const isTextDialog = method === 'input' || method === 'editor'
     // Without forms, text dialogs are cancelled right away, so only they skip the dialog handling.
     const isDialog = method === 'select' || method === 'confirm' || (isTextDialog && this.formElicitation.enabled)
@@ -1502,7 +1556,7 @@ export class PiAcpSession {
     }
 
     if (method === 'notify') {
-      this.emit({
+      if (this.quietNotices === 0) this.emit({
         sessionUpdate: 'agent_message_chunk',
         content: { type: 'text', text: stringProp(ev, 'message') ?? 'Pi notification' } satisfies ContentBlock,
         _meta: { piAcp: { notify: { level: stringProp(ev, 'notifyType') ?? 'info' } } }

@@ -1,3 +1,4 @@
+// From pi-acp src/acp/translate/pi-messages.ts (MIT, see NOTICE). NusaCode: unchanged.
 export function normalizePiMessageText(content: unknown): string {
   if (typeof content === 'string') return content
   if (!Array.isArray(content)) return ''

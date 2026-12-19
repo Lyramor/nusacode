@@ -166,6 +166,44 @@ another prompt.
 - The last 20 prompts are remembered, in memory only, so closing NusaCode forgets them. Files over 5 MB are not kept,
   and are reported as too large to restore.
 
+## Editors and apps (ACP)
+
+`nusacode acp` runs NusaCode as an [Agent Client Protocol](https://agentclientprotocol.com) server on stdin and
+stdout, so an ACP client (Zed, JetBrains IDEs, a desktop app) can drive it. Each session the client opens is a full
+NusaCode, with the same extensions, skills, home and sessions as the terminal: sessions you start in one show up in
+the other.
+
+Zed, in `settings.json`:
+
+```json
+{
+  "agent_servers": {
+    "NusaCode": {
+      "type": "custom",
+      "command": "nusacode",
+      "args": ["acp"]
+    }
+  }
+}
+```
+
+A client that bundles NusaCode can run `node /path/to/nusacode/bin/nusacode.js acp` instead. It honours
+`NUSACODE_HOME` and `NUSAGATE_API_KEY` like the terminal does.
+
+- **Sign-in.** Until there is a key, opening a session fails with ACP's "authentication required", and the client
+  offers two methods. *Sign in with NusaGate* opens nusagate.com in the browser (through the client when it can open
+  links, otherwise directly) and saves the key in `auth.json`, the same place `/login` and `/setup` use. *NusaGate API
+  key* means setting `NUSAGATE_API_KEY` in the environment the client starts NusaCode with. Signing out in the client
+  removes the saved key. If the browser runs on another machine than NusaCode, the page after approving won't load;
+  paste its address into the client's form if it shows one, or send it with the `_nusacode/sign_in/redirect`
+  request (`{ "url": "..." }`).
+- **Models.** Only NusaGate's models are listed, and a new session starts on your default model.
+- **Cost.** Each `usage_update` carries the session's cost so far as `{ "amount": 1234, "currency": "IDR" }`, the
+  same rupiah as the status bar, subagents included. `_meta.nusacode.minimum` is set when some replies had no price,
+  where the status bar shows `≥`.
+- **Modes.** The client's mode picker switches between Default, Plan and Ask, the same as `/plan`, `/plan off` and
+  `/plan ask`. The thinking level is a separate option.
+
 ## How it works
 
 <details>
@@ -391,6 +429,9 @@ NusaCode has mostly been run on Windows so far, so reports from macOS and Linux 
 NusaCode runs on [pi](https://github.com/earendil-works/pi) by earendil-works, used unmodified as a runtime
 dependency. Its attribution is in [NOTICE](NOTICE). NusaCode is an independent project, not made, sponsored or
 endorsed by pi's maintainers.
+
+`nusacode acp` is adapted from [pi-acp](https://github.com/svkozak/pi-acp) by Sergii Kozak, under the MIT License;
+its notice is in [NOTICE](NOTICE) too.
 
 ## License
 

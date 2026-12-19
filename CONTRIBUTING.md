@@ -46,12 +46,22 @@ pack/extensions/                 every file here is loaded as a pi extension
   plan.ts                        /plan: read-only and ask-first modes
   undo.ts                        /undo: remembers what write and edit changed
 pack/lib/                        shared code that isn't an extension
+  acp/                           `nusacode acp`: the ACP server, adapted from pi-acp (see NOTICE)
+    nusacode.ts                  what makes it NusaCode's: launcher, sign-in methods, NusaGate-only models
+    sign-in.ts                   "Sign in with NusaGate" over ACP, on top of lib/login.ts
+    status.ts                    the cost and mode that meter.ts and plan.ts report to it
+  credentials.ts                 the NusaGate key in auth.json, shared by /setup and the ACP server
 pack/themes/                     nusagate-dark and nusagate-light themes
 pack/test/                       tests
 docs/                            README images
 ```
 
 Every file in `pack/extensions/` must export an extension, so put helpers in `pack/lib/`.
+
+The files in `pack/lib/acp/` other than the three above come from [pi-acp](https://github.com/svkozak/pi-acp) and keep
+its style (single quotes, no semicolons), so they can still be compared with it. Each starts with a line saying what
+NusaCode changed, and every change is marked with a `NusaCode:` comment. `bin/nusacode.js` loads the server with jiti,
+because Node won't strip TypeScript types from files under `node_modules`.
 
 ## Tests
 

@@ -1,8 +1,11 @@
+// Adapted from pi-acp src/pi-rpc/process.ts (MIT, see NOTICE).
+// NusaCode: spawns `node bin/nusacode.js --mode rpc` with the session environment from
+// nusacode.ts, instead of a `pi` found on PATH.
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import * as readline from 'node:readline'
 import { StringDecoder } from 'node:string_decoder'
-import crossSpawn from 'cross-spawn'
-import { getPiCommand, piNotFoundMessage, resolvePiCommand, shouldUseShellForPiCommand } from './command.js'
+import { nusacodeCommand, piNotFoundMessage } from './command.ts'
+import { sessionEnv } from '../nusacode.ts'
 
 export class PiRpcSpawnError extends Error {
   /** Underlying spawn error code, e.g. ENOENT, EACCES */
@@ -125,7 +128,7 @@ export type PiSessionStats = {
 
 type SpawnParams = {
   cwd: string
-  /** Optional override for `pi` executable name/path */
+  /** NusaCode: ignored; kept so callers match pi-acp. */
   piCommand?: string
   /** If set, pi will persist the session to this exact file (via `--session <path>`). */
   sessionPath?: string
@@ -252,25 +255,23 @@ export class PiRpcProcess {
   }
 
   static async spawn(params: SpawnParams): Promise<PiRpcProcess> {
-    // On Windows, npm commonly creates pi.cmd / pi.bat launcher scripts.
-    const requested = getPiCommand(params.piCommand)
-    const cmd = resolvePiCommand(requested)
-    if (!cmd) throw new PiRpcSpawnError(piNotFoundMessage(requested), { code: 'ENOENT' })
+    const { command: cmd, args: launcher } = nusacodeCommand()
 
     // Speed/robustness for ACP:
     // - themes are irrelevant in rpc mode and can be noisy/slow to load.
     // Keep extensions + prompt templates enabled because ACP users may rely on them
     // (e.g. MCP extensions, prompt templates for workflows).
-    const args = ['--mode', 'rpc', '--no-themes']
+    const args = [...launcher, '--mode', 'rpc', '--no-themes']
     if (params.sessionPath) args.push('--session', params.sessionPath)
     if (params.fork) args.push('--fork', params.fork.sessionPath, '--session-id', params.fork.sessionId)
 
-    // Windows cmd launchers need shell escaping; direct executables use native argv.
-    const start = shouldUseShellForPiCommand(cmd) ? crossSpawn : spawn
-    const child = start(cmd, args, {
+    // NusaCode: node runs the launcher directly, so no shell is involved on any platform.
+    // windowsHide keeps a desktop app from flashing a console window per session.
+    const child = spawn(cmd, args, {
       cwd: params.cwd,
       stdio: 'pipe',
-      env: process.env
+      env: sessionEnv(),
+      windowsHide: true
     }) as ChildProcessWithoutNullStreams
 
     // Ensure spawn failures (e.g. ENOENT when pi isn't installed) are surfaced as a

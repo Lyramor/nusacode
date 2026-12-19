@@ -1,8 +1,9 @@
+// From pi-acp src/acp/pi-sessions.ts (MIT, see NOTICE). NusaCode: only the import paths changed (.js to .ts, for Node's type stripping).
 import { readdirSync, readFileSync, statSync, openSync, readSync, closeSync, existsSync, type Stats } from 'node:fs'
 import { join, resolve, isAbsolute } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
-import { promptToSessionTitle } from './translate/prompt.js'
-import { expandHome, getAgentDir } from './pi-settings.js'
+import { promptToSessionTitle } from './translate/prompt.ts'
+import { expandHome, getAgentDir } from './pi-settings.ts'
 
 export type PiSessionListItem = {
   sessionId: string

@@ -1,3 +1,8 @@
+// Adapted from pi-acp src/acp/agent.ts (MIT, see NOTICE).
+// NusaCode changes, each marked "NusaCode:" below: agentInfo; NusaGate sign-in and logout;
+// sessions refuse to start without a key; only NusaGate models are offered; ACP session modes are
+// NusaCode's plan modes (thinking stays a config option); the startup info and /changelog are
+// NusaCode's, and pi's npm update check is gone.
 import {
   RequestError,
   type AuthenticateRequest,
@@ -27,15 +32,15 @@ import {
   type ForkSessionRequest,
   type ForkSessionResponse
 } from '@agentclientprotocol/sdk/unstable'
-import { getAuthMethods } from './auth.js'
-import type { AcpClient } from './connection.js'
-import { SessionManager, toToolCallLocations, toToolKind, type PiAcpSession } from './session.js'
-import { SessionStore } from './session-store.js'
-import type { FormElicitationSupport } from './extension-ui-form.js'
-import { PiRpcProcess, PiRpcSpawnError } from '../pi-rpc/process.js'
-import { listPiSessions, findPiSession, readPiSessionTitle } from './pi-sessions.js'
-import { displayedCustomMessageText, piAssistantReplayChunks, normalizePiMessageText } from './translate/pi-messages.js'
-import { toolResultToText } from './translate/pi-tools.js'
+import { getAuthMethods } from './auth.ts'
+import type { AcpClient } from './connection.ts'
+import { SessionManager, toToolCallLocations, toToolKind, type PiAcpSession } from './session.ts'
+import { SessionStore } from './session-store.ts'
+import type { FormElicitationSupport } from './extension-ui-form.ts'
+import { PiRpcProcess, PiRpcSpawnError } from './pi-rpc/process.ts'
+import { listPiSessions, findPiSession, readPiSessionTitle } from './pi-sessions.ts'
+import { displayedCustomMessageText, piAssistantReplayChunks, normalizePiMessageText } from './translate/pi-messages.ts'
+import { toolResultToText } from './translate/pi-tools.ts'
 import {
   bashCommand,
   bashExitCode,
@@ -45,20 +50,33 @@ import {
   bashTerminalInfoMeta,
   bashTerminalOutputMeta,
   isBashTool
-} from './translate/bash.js'
-import { promptToPiMessage, promptToSessionTitle } from './translate/prompt.js'
-import { parseCommandArgs } from './slash-commands.js'
-import { getAgentDir, getEnableSkillCommands, getQuietStartup } from './pi-settings.js'
-import { parsePiCommands, toAvailableCommands, type PiCommand } from './pi-commands.js'
-import { maybeAuthRequiredError } from './auth-required.js'
-import { toPromptError } from './prompt-error.js'
+} from './translate/bash.ts'
+import { promptToPiMessage, promptToSessionTitle } from './translate/prompt.ts'
+import { parseCommandArgs } from './slash-commands.ts'
+import { getAgentDir, getEnableSkillCommands, getQuietStartup } from './pi-settings.ts'
+import { parsePiCommands, toAvailableCommands, type PiCommand } from './pi-commands.ts'
+import { maybeAuthRequiredError } from './auth-required.ts'
+import { toPromptError } from './prompt-error.ts'
 import { isAbsolute } from 'node:path'
 import { existsSync, readFileSync, realpathSync, readdirSync, unlinkSync } from 'node:fs'
 import type { AvailableCommand } from '@agentclientprotocol/sdk/unstable'
-import { join, dirname } from 'node:path'
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import crossSpawn from 'cross-spawn'
-import { getPiCommand, resolvePiCommand, shouldUseShellForPiCommand } from '../pi-rpc/command.js'
+import { join } from 'node:path'
+import { spawn, type ChildProcess } from 'node:child_process'
+import {
+  PROVIDER,
+  acpOptions,
+  agentInfo,
+  API_KEY_METHOD,
+  BROWSER_SIGN_IN,
+  authRequired,
+  defaultModelId,
+  isNusagateModel,
+  preferredModel,
+  requireApiKey
+} from './nusacode.ts'
+import { PASTE_METHOD, PastedRedirects, signInForAcp } from './sign-in.ts'
+import { SESSION_MODES, modeId, planArgument } from './status.ts'
+import { forgetApiKey } from '../credentials.ts'
 
 type AdvertisedModel = {
   modelId: string
@@ -112,7 +130,7 @@ function builtinAvailableCommands(): AvailableCommand[] {
     },
     {
       name: 'changelog',
-      description: 'Show pi changelog'
+      description: 'Show the NusaCode changelog'
     }
   ]
 }
@@ -142,9 +160,14 @@ function mergeCommands(a: AvailableCommand[], b: AvailableCommand[]): AvailableC
 
   return out
 }
-import { fileURLToPath } from 'node:url'
-
-const pkg = readNearestPackageJson(import.meta.url)
+// NusaCode: ACP session modes are NusaCode's plan modes. pi-acp used them for thinking levels,
+// which stay available as the `thought_level` config option.
+function sessionModeState(session: PiAcpSession) {
+  return {
+    currentModeId: modeId(session.planMode),
+    availableModes: SESSION_MODES.map(mode => ({ ...mode }))
+  }
+}
 
 export class PiAcpAgent {
   private readonly conn: AcpClient
@@ -163,6 +186,9 @@ export class PiAcpAgent {
 
   // Whether the client advertised form elicitation at initialize.
   private readonly clientFormElicitation: FormElicitationSupport = { enabled: false }
+  // NusaCode: whether it can open a URL for us (browser sign-in), and pasted sign-in redirects.
+  private clientUrlElicitation = false
+  private readonly pastedRedirects = new PastedRedirects()
 
   constructor(conn: AcpClient, _config?: unknown) {
     this.conn = conn
@@ -294,21 +320,17 @@ export class PiAcpAgent {
     const supportedVersion = 1
     const requested = params.protocolVersion
     this.clientFormElicitation.enabled = Boolean(params.clientCapabilities?.elicitation?.form)
+    this.clientUrlElicitation = Boolean(params.clientCapabilities?.elicitation?.url)
 
     return {
       protocolVersion: requested === supportedVersion ? requested : supportedVersion,
-      agentInfo: {
-        name: pkg.name ?? 'pi-acp',
-        title: 'pi ACP adapter',
-        version: pkg.version ?? '0.0.0'
-      },
-      // Zed currently uses ClientCapabilities._meta["terminal-auth"] to decide whether to show
-      // the "Authenticate" banner/button. If not supported, we still return the method for the registry.
-      authMethods: getAuthMethods({
-        supportsTerminalAuthMeta: (params as any)?.clientCapabilities?._meta?.['terminal-auth'] === true
-      }),
+      // NusaCode
+      agentInfo: agentInfo(),
+      authMethods: getAuthMethods(),
       _meta: { steering: { supported: true } },
       agentCapabilities: {
+        // NusaCode: logout forgets the saved NusaGate key.
+        auth: { logout: {} },
         loadSession: true,
         mcpCapabilities: { http: false, sse: false },
         promptCapabilities: {
@@ -334,6 +356,9 @@ export class PiAcpAgent {
     if (!isAbsolute(params.cwd)) {
       throw RequestError.invalidParams(`cwd must be an absolute path: ${params.cwd}`)
     }
+
+    // NusaCode: without a NusaGate key nothing can run, so say so before starting a process.
+    requireApiKey()
 
     this.lastSessionCwd = params.cwd
 
@@ -399,22 +424,32 @@ export class PiAcpAgent {
     }
 
     // If pi has no models available after spawning, it's effectively unauthenticated.
-    const rawModelsCount = Array.isArray(availableModels?.models) ? availableModels.models.length : 0
+    // NusaCode: only NusaGate models count.
+    const rawModelsCount = Array.isArray(availableModels?.models)
+      ? availableModels.models.filter(isNusagateModel).length
+      : 0
 
     if (rawModelsCount === 0) {
       this.cleanupFailedNewSession(session.sessionId, state)
-      throw RequestError.authRequired(
-        { authMethods: getAuthMethods() },
-        'Configure an API key or log in with an OAuth provider.'
-      )
+      throw authRequired()
     }
 
     if (stateErr && maybeAuthRequiredError(stateErr)) {
       this.cleanupFailedNewSession(session.sessionId, state)
-      throw RequestError.authRequired(
-        { authMethods: getAuthMethods() },
-        'Configure an API key or log in with an OAuth provider.'
-      )
+      throw authRequired()
+    }
+
+    // NusaCode: a session that pi started on another provider's model moves to NusaGate's default.
+    if (state && !isNusagateModel(state.model)) {
+      const target = preferredModel(availableModels.models, defaultModelId())
+      if (target) {
+        try {
+          await session.proc.setModel(PROVIDER, target)
+          state = await session.proc.getState()
+        } catch {
+          // The model list still shows NusaGate's models; the user can pick one.
+        }
+      }
     }
 
     let configuration: Awaited<ReturnType<typeof getSessionConfiguration>>
@@ -425,7 +460,7 @@ export class PiAcpAgent {
       this.cleanupFailedNewSession(session.sessionId, state)
       throw maybeAuthRequiredError(err) ?? RequestError.internalError({}, String((err as Error)?.message ?? err))
     }
-    const { configOptions, models, modes } = configuration
+    const { configOptions, models } = configuration
     const piCommands = await piCommandsPromise
 
     const piVersion = await piVersionPromise
@@ -450,7 +485,7 @@ export class PiAcpAgent {
       sessionId: session.sessionId,
       configOptions,
       models,
-      modes,
+      modes: sessionModeState(session),
       _meta: {
         piAcp: {
           startupInfo: preludeText || null
@@ -497,15 +532,45 @@ export class PiAcpAgent {
       .catch(() => {})
   }
 
-  async authenticate(_params: AuthenticateRequest) {
-    // Terminal Auth is handled out-of-band by re-launching the binary with `--terminal-login`.
-    // If the client calls `authenticate` anyway, we can no-op successfully.
-    return
+  // NusaCode: browser sign-in runs here; the key method only checks that the variable is set.
+  async authenticate(
+    params: AuthenticateRequest,
+    request: { requestId?: string | number | null; signal?: AbortSignal } = {}
+  ): Promise<Record<string, never>> {
+    if (params.methodId === API_KEY_METHOD) {
+      requireApiKey()
+      return {}
+    }
+    if (params.methodId !== BROWSER_SIGN_IN) {
+      throw RequestError.invalidParams(`Unknown authentication method: ${params.methodId}`)
+    }
+    await signInForAcp({
+      client: this.conn,
+      requestId: request.requestId ?? null,
+      signal: request.signal,
+      elicitation: { url: this.clientUrlElicitation, form: this.clientFormElicitation.enabled },
+      pasted: this.pastedRedirects,
+      home: acpOptions().home
+    })
+    return {}
+  }
+
+  // NusaCode: forgets the saved key. A NUSAGATE_API_KEY in the environment is the client's to remove.
+  async logout(): Promise<Record<string, never>> {
+    if (!forgetApiKey(acpOptions().home)) {
+      throw RequestError.internalError(undefined, 'auth.json could not be read, so the key was not removed.')
+    }
+    return {}
   }
 
   async extMethod(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
     if (method === '_session/steering') {
       return this.steering(params)
+    }
+    // NusaCode: the address a remote browser ended on, for the sign-in waiting in `authenticate`.
+    if (method === PASTE_METHOD) {
+      if (typeof params.url !== 'string' || !params.url.trim()) throw RequestError.invalidParams('url is required')
+      return { accepted: this.pastedRedirects.give(params.url) }
     }
     throw RequestError.methodNotFound(method)
   }
@@ -771,40 +836,10 @@ export class PiAcpAgent {
       }
 
       if (cmd === 'changelog') {
-        // Read pi's installed CHANGELOG.md. Adapter-side, no model call.
+        // NusaCode: its own CHANGELOG.md, shipped in the package. Adapter-side, no model call.
         const findChangelog = (): string | null => {
-          // 1) Locate the installed pi package by resolving the `pi` executable.
-          // On Node installs, `pi` typically resolves to .../@earendil-works/pi-coding-agent/dist/cli.js
-          try {
-            const whichCmd = process.platform === 'win32' ? 'where' : 'which'
-            const which = spawnSync(whichCmd, ['pi'], { encoding: 'utf-8' })
-            const piPath = String(which.stdout ?? '')
-              .split(/\r?\n/)[0]
-              ?.trim()
-
-            if (piPath) {
-              const resolved = realpathSync(piPath)
-              const pkgRoot = dirname(dirname(resolved))
-              const p = join(pkgRoot, 'CHANGELOG.md')
-              if (existsSync(p)) return p
-            }
-          } catch {
-            // ignore
-          }
-
-          // 2) Fallback: ask npm where global modules live.
-          try {
-            const npmRoot = spawnSync('npm', ['root', '-g'], { encoding: 'utf-8' })
-            const root = String(npmRoot.stdout ?? '').trim()
-            if (root) {
-              const p = join(root, '@earendil-works', 'pi-coding-agent', 'CHANGELOG.md')
-              if (existsSync(p)) return p
-            }
-          } catch {
-            // ignore
-          }
-
-          return null
+          const p = join(acpOptions().root, 'CHANGELOG.md')
+          return existsSync(p) ? p : null
         }
 
         const changelogPath = findChangelog()
@@ -813,7 +848,7 @@ export class PiAcpAgent {
             sessionId: session.sessionId,
             update: {
               sessionUpdate: 'agent_message_chunk',
-              content: { type: 'text', text: "Changelog not found (couldn't locate pi installation)." }
+              content: { type: 'text', text: "Changelog not found (couldn't locate the NusaCode installation)." }
             }
           })
           return { stopReason: 'end_turn' }
@@ -1059,6 +1094,9 @@ export class PiAcpAgent {
       throw RequestError.invalidParams(`cwd must be an absolute path: ${params.cwd}`)
     }
 
+    // NusaCode: as for session/new, a session can't run without a key.
+    requireApiKey()
+
     // A restore already under way (e.g. after pi crashed) was started with another request's
     // options; let it finish so this request's apply.
     await this.restoringSessions.get(params.sessionId)?.catch(() => {})
@@ -1097,7 +1135,7 @@ export class PiAcpAgent {
       if (!reattach) this.closeIfCurrent(session)
       throw err
     }
-    const { configOptions, models, modes } = configuration
+    const { configOptions, models } = configuration
 
     // Replay full conversation history (session/load only). A session left unannounced would never
     // show output, so a failure here closes it.
@@ -1231,7 +1269,7 @@ export class PiAcpAgent {
     const response = {
       configOptions,
       models,
-      modes,
+      modes: sessionModeState(session),
       _meta: {
         piAcp: {
           startupInfo: null
@@ -1254,6 +1292,7 @@ export class PiAcpAgent {
     if (!isAbsolute(params.cwd)) {
       throw RequestError.invalidParams(`cwd must be an absolute path: ${params.cwd}`)
     }
+    requireApiKey() // NusaCode
     const source = this.findStoredSession(params.sessionId)
     if (!source) throw RequestError.invalidParams(`Unknown sessionId: ${params.sessionId}`)
     const sourceDir = realpathOrNull(source.cwd)
@@ -1284,11 +1323,8 @@ export class PiAcpAgent {
       }
       const availableModels = (await proc.getAvailableModels()) as { models?: unknown } | null
       // As in session/new, pi without models is effectively unauthenticated.
-      if (!Array.isArray(availableModels?.models) || availableModels.models.length === 0) {
-        throw RequestError.authRequired(
-          { authMethods: getAuthMethods() },
-          'Configure an API key or log in with an OAuth provider.'
-        )
+      if (!Array.isArray(availableModels?.models) || !availableModels.models.some(isNusagateModel)) {
+        throw authRequired() // NusaCode
       }
       const configuration = await getSessionConfiguration(proc, { state, availableModels })
       if (!readFileSync(source.sessionFile).equals(before)) {
@@ -1317,7 +1353,7 @@ export class PiAcpAgent {
           await this.publishAvailableCommands(forkId, await listPiCommands(session.proc), enableSkillCommands)
         })()
       }, 0)
-      return { sessionId: forkId, ...configuration }
+      return { sessionId: forkId, ...configuration, modes: sessionModeState(session) } // NusaCode
     } catch (e: unknown) {
       proc?.dispose()
       // pi may have written the fork before the step that failed reported its file.
@@ -1383,9 +1419,10 @@ export class PiAcpAgent {
       throw RequestError.invalidParams('Expected nonempty string modeId')
     }
 
-    await session.proc.setThinkingLevel(mode)
-
-    await emitConfigOptionsUpdate(this.conn, session.sessionId, session.proc)
+    // NusaCode: modes are plan.ts's; the session announces the change with current_mode_update.
+    const planMode = planArgument(mode)
+    if (!planMode) throw RequestError.invalidParams(`Unknown modeId: ${mode}`)
+    await session.setPlanMode(planMode)
 
     return {}
   }
@@ -1564,7 +1601,8 @@ async function getModelState(
       }
     })())
 
-  const models: any[] = Array.isArray(data?.models) ? data.models : []
+  // NusaCode: NusaGate's models only.
+  const models: any[] = Array.isArray(data?.models) ? data.models.filter(isNusagateModel) : []
   availableModels = models
     .map(m => {
       const provider = String(m?.provider ?? '').trim()
@@ -1588,7 +1626,8 @@ async function getModelState(
     })())
 
   const model = state?.model
-  if (model && typeof model === 'object') {
+  // NusaCode: a current model from another provider is not advertised either.
+  if (model && typeof model === 'object' && isNusagateModel(model)) {
     const provider = String((model as any).provider ?? '').trim()
     const id = String((model as any).id ?? '').trim()
     if (provider && id) {
@@ -1615,12 +1654,9 @@ async function emitConfigOptionsUpdate(
   sessionId: string,
   proc: PiRpcProcess
 ): Promise<SessionConfigOption[]> {
-  const { configOptions, modes } = await getSessionConfiguration(proc)
+  // NusaCode: no current_mode_update here; ACP modes are plan modes, which thinking doesn't change.
+  const { configOptions } = await getSessionConfiguration(proc)
 
-  await conn.sessionUpdate({
-    sessionId,
-    update: { sessionUpdate: 'current_mode_update', currentModeId: modes.currentModeId }
-  })
   await conn.sessionUpdate({
     sessionId,
     update: {
@@ -1654,7 +1690,8 @@ async function setSessionModel(proc: PiRpcProcess, requestedModelId: string): Pr
   let found: PiModelRef | undefined
   try {
     const data = (await proc.getAvailableModels()) as { models?: unknown } | null
-    found = match(Array.isArray(data?.models) ? data.models : [])
+    // NusaCode: NusaGate's models only.
+    found = match(Array.isArray(data?.models) ? data.models.filter(isNusagateModel) : [])
   } catch (err) {
     catalogError = err
   }
@@ -1662,7 +1699,7 @@ async function setSessionModel(proc: PiRpcProcess, requestedModelId: string): Pr
   if (!found) {
     // getModelState also advertises the current model when the catalog lacks it.
     const state = (await proc.getState().catch(() => null)) as { model?: PiModelRef | null } | null
-    if (state?.model && typeof state.model === 'object') found = match([state.model])
+    if (state?.model && typeof state.model === 'object' && isNusagateModel(state.model)) found = match([state.model])
   }
 
   if (found) {
@@ -1672,13 +1709,14 @@ async function setSessionModel(proc: PiRpcProcess, requestedModelId: string): Pr
 
   if (catalogError && !requested.includes('/')) throw catalogError
 
-  // Not advertised by pi: split at the first slash and let pi accept or reject it.
-  const separator = requested.indexOf('/')
-  if (separator < 1 || separator === requested.length - 1) {
+  // Not advertised by pi: let pi accept or reject a NusaGate model id.
+  // NusaCode: any other provider is refused, so a client can't switch a session off NusaGate.
+  const id = requested.startsWith(`${PROVIDER}/`) ? requested.slice(PROVIDER.length + 1) : requested
+  if (!id || (requested.includes('/') && !requested.startsWith(`${PROVIDER}/`))) {
     throw RequestError.invalidParams(`Unknown modelId: ${requestedModelId}`)
   }
 
-  await proc.setModel(requested.slice(0, separator), requested.slice(separator + 1))
+  await proc.setModel(PROVIDER, id)
 }
 
 function isSemver(v: string): boolean {
@@ -1704,15 +1742,14 @@ function compareSemver(a: string, b: string): number {
   return 0
 }
 
-const PI_VERSION_TIMEOUT_MS = 2000
-
 /**
  * Whether to look up the latest pi on npm during session/new. Uses pi's own switches for its
  * version check, with pi's rules: any PI_SKIP_VERSION_CHECK, or PI_OFFLINE set to 1/true/yes.
  */
-export function isUpdateCheckEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  if (env.PI_SKIP_VERSION_CHECK) return false
-  return !['1', 'true', 'yes'].includes(env.PI_OFFLINE?.toLowerCase() ?? '')
+export function isUpdateCheckEnabled(_env: NodeJS.ProcessEnv = process.env): boolean {
+  // NusaCode: pi's version is pinned by the package, and NusaCode checks for its own updates in
+  // the session, so pi-acp's `npm view @earendil-works/pi-coding-agent` check never runs.
+  return false
 }
 
 /**
@@ -1725,11 +1762,9 @@ function runProbe(
   opts: { cwd?: string; timeoutMs: number }
 ): Promise<{ stdout: string; stderr: string } | null> {
   return new Promise(resolve => {
-    // Windows cmd launchers need shell escaping, as in PiRpcProcess.spawn.
-    const start = shouldUseShellForPiCommand(cmd) ? crossSpawn : spawn
     let child: ChildProcess
     try {
-      child = start(cmd, args, { cwd: opts.cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+      child = spawn(cmd, args, { cwd: opts.cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
     } catch {
       resolve(null)
       return
@@ -1755,14 +1790,9 @@ function runProbe(
   })
 }
 
-/** Version of the pi that sessions run (honoring PI_ACP_PI_COMMAND), or null if it can't be read. */
-async function getInstalledPiVersion(cwd: string): Promise<string | null> {
-  const cmd = resolvePiCommand(getPiCommand(process.env.PI_ACP_PI_COMMAND))
-  if (!cmd) return null
-  const res = await runProbe(cmd, ['--version'], { cwd, timeoutMs: PI_VERSION_TIMEOUT_MS })
-  if (!res) return null
-  const version = (res.stdout.trim() || res.stderr.trim()).replace(/^v/i, '')
-  return version || null
+/** NusaCode: the startup info names NusaCode's version, which needs no process to find out. */
+async function getInstalledPiVersion(_cwd: string): Promise<string | null> {
+  return acpOptions().version
 }
 
 async function buildUpdateNotice(installed: string): Promise<string | null> {
@@ -1802,7 +1832,7 @@ function buildStartupInfo(opts: {
   const md: string[] = []
 
   if (opts.piVersion) {
-    md.push(`pi v${opts.piVersion}`)
+    md.push(`NusaCode v${opts.piVersion}`) // NusaCode
     md.push('---')
     md.push('')
   }
@@ -1879,26 +1909,4 @@ function buildStartupInfo(opts: {
 
   // Do NOT include themes (per request).
   return md.join('\n').trim() + '\n'
-}
-
-function readNearestPackageJson(metaUrl: string): {
-  name?: string
-  version?: string
-} {
-  try {
-    let dir = dirname(fileURLToPath(metaUrl))
-
-    // Walk upwards a few levels to find the nearest package.json
-    for (let i = 0; i < 6; i++) {
-      const p = join(dir, 'package.json')
-      if (existsSync(p)) {
-        const json = JSON.parse(readFileSync(p, 'utf-8')) as any
-        return { name: json?.name, version: json?.version }
-      }
-      dir = dirname(dir)
-    }
-  } catch {
-    // ignore
-  }
-  return { name: 'pi-acp', version: '0.0.0' }
 }

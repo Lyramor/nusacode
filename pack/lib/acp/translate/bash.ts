@@ -1,3 +1,4 @@
+// From pi-acp src/acp/translate/bash.ts (MIT, see NOTICE). NusaCode: unchanged.
 import type { ToolCallContent } from '@agentclientprotocol/sdk/unstable'
 
 type BashCommandRecord = {

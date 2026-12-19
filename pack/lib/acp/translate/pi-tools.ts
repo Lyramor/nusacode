@@ -1,3 +1,4 @@
+// From pi-acp src/acp/translate/pi-tools.ts (MIT, see NOTICE). NusaCode: unchanged.
 export function toolResultToText(result: unknown): string {
   if (!result) return ''
 

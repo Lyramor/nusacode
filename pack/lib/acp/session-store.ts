@@ -1,6 +1,7 @@
+// From pi-acp src/acp/session-store.ts (MIT, see NOTICE). NusaCode: only the import paths changed (.js to .ts, for Node's type stripping).
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { getPiAcpSessionMapPath } from './paths.js'
+import { getPiAcpSessionMapPath } from './paths.ts'
 
 export type StoredSession = {
   sessionId: string

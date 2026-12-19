@@ -48,8 +48,11 @@
     "prepack": "node scripts/build-vendor.cjs"
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "2.15.0",
     "@earendil-works/pi-coding-agent": "1.5.0",
-    "@silvia-odwyer/photon-node": "^0.3.4"
+    "@silvia-odwyer/photon-node": "^0.3.4",
+    "jiti": "2.7.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "yaml": "2.9.0"

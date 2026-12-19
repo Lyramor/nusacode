@@ -143,6 +143,30 @@ function packDir() {
   return fs.existsSync(path.join(local, "package.json")) ? local : null;
 }
 
+// `nusacode acp`: an Agent Client Protocol server on stdio, for editors and desktop apps. It runs in
+// this process and starts a NusaCode per session in RPC mode, through this same launcher, so a
+// session gets the same patched pi, pack and home as the terminal. The server is TypeScript;
+// jiti (pi loads extensions with it too) compiles it, because Node won't strip types from files
+// under node_modules, which is where a global install puts them.
+if (process.argv.length === 3 && process.argv[2] === "acp") {
+  const { createJiti } = require("jiti");
+  createJiti(__filename)
+    .import(path.join(root, "pack", "lib", "acp", "server.ts"))
+    .then((server) =>
+      server.runAcpServer({
+        launcher: __filename,
+        home,
+        root,
+        version: require(path.join(root, "package.json")).version,
+      }),
+    )
+    .catch((err) => {
+      console.error(`nusacode acp: ${err instanceof Error ? err.stack : err}`);
+      process.exitCode = 1;
+    });
+  return;
+}
+
 // Spawn node directly (no shell): bash.exe on Windows is an unusable WSL relay.
 const pack = packDir();
 const args = process.argv.slice(2);

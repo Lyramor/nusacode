@@ -1,5 +1,6 @@
+// From pi-acp src/acp/prompt-error.ts (MIT, see NOTICE). NusaCode: only the import paths changed (.js to .ts, for Node's type stripping).
 import { RequestError } from '@agentclientprotocol/sdk/unstable'
-import { getAuthMethods } from './auth.js'
+import { getAuthMethods } from './auth.ts'
 
 const FALLBACK = 'The agent could not complete the request. No error details were provided.'
 const AUTH_FAILURE_PATTERNS = [

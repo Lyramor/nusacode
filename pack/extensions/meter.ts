@@ -15,6 +15,7 @@
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { agentDir } from "../lib/home.ts";
+import { COST_STATUS_KEY, costStatus, forAcp } from "../lib/acp/status.ts";
 import { idr, USD_IDR } from "../lib/money.ts";
 import { historyReport, parsePeriod, periodRows, readLog } from "../lib/usage-log.ts";
 import { messages } from "../lib/i18n.ts";
@@ -443,6 +444,8 @@ export default function meter(pi: ExtensionAPI) {
 
   function refreshStatus(ctx: ExtensionContext): void {
     ctx.ui.setStatus(STATUS_KEY, statusText());
+    // `nusacode acp` reads the session's cost from here and reports it to the editor in rupiah.
+    if (forAcp()) ctx.ui.setStatus(COST_STATUS_KEY, costStatus({ idr: totals.costIdr, minimum: totals.unpriced > 0 }));
     publishSummary(ctx.model?.provider, ctx.model?.id);
   }
 
