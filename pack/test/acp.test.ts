@@ -369,6 +369,25 @@ test("a session reports the meter's cost status as usage_update, and plan.ts's m
   assert.equal(session.planMode, "ask");
 });
 
+test("a sub-agent's queued update reaches the client as rawOutput, before any child output", async () => {
+  const client = fakeClient();
+  const proc = fakeProc();
+  new PiAcpSession({ sessionId: "s1", cwd: root, mcpServers: [], proc: proc as never, conn: client as never });
+  const details = { agent: "explorer", model: "nusagate/deepseek-v4.1-flash", tools: ["read", "grep"], state: "queued" };
+  proc.emit({ type: "tool_execution_start", toolCallId: "call-1", toolName: "task", args: { prompt: "x" } });
+  proc.emit({
+    type: "tool_execution_update",
+    toolCallId: "call-1",
+    toolName: "task",
+    partialResult: { content: [{ type: "text", text: "explorer: waiting for a free slot" }], details },
+  });
+  await settle();
+  const update = client.updates.map((u) => u.update).find((u) => u.sessionUpdate === "tool_call_update");
+  assert.equal(update?.status, "in_progress");
+  assert.deepEqual((update?.rawOutput as { details?: unknown } | undefined)?.details, details);
+  assert.deepEqual(update?.content, [{ type: "content", content: { type: "text", text: "explorer: waiting for a free slot" } }]);
+});
+
 test("session/set_mode runs /plan quietly and rejects modes NusaCode doesn't have", async (t) => {
   home(t, "nsk_env");
   const client = fakeClient();

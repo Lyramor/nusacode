@@ -22,8 +22,16 @@ import { messages } from "../lib/i18n.ts";
 // Only the live progress line is for the person; the tool's description, its
 // parameters and every result the model reads stay English.
 const t = messages(
-  { progress: "{agent}: {calls} tool call(s), {tokens} tok" },
-  { progress: "{agent}: {calls} panggilan tool, {tokens} tok" },
+  {
+    progress: "{agent}: {calls} tool call(s), {tokens} tok",
+    queued: "{agent}: waiting for a free slot",
+    started: "{agent}: started",
+  },
+  {
+    progress: "{agent}: {calls} panggilan tool, {tokens} tok",
+    queued: "{agent}: menunggu slot kosong",
+    started: "{agent}: mulai",
+  },
 );
 
 const DEFAULT_MODEL = "nusagate/deepseek-v4.1-flash";
@@ -70,6 +78,16 @@ function num(value: unknown): number {
 function totalUsage(usage: Usage): number {
   return usage.input + usage.cacheRead + usage.cacheWrite + usage.output;
 }
+
+/**
+ * What every update and the final result carry in `details`, so an ACP client can show
+ * a child's state, model and allowed tools without parsing the text.
+ */
+function agentDetails(agent: Agent) {
+  return { agent: agent.name, model: agent.model, tools: agent.tools ? agent.tools.split(",") : [] };
+}
+
+type UpdateCallback = (result: { content: { type: "text"; text: string }[]; details: unknown }) => void;
 
 function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
@@ -141,7 +159,7 @@ export function runAgent(
   prompt: string,
   cwd: string,
   signal: AbortSignal | undefined,
-  onUpdate: ((result: { content: { type: "text"; text: string }[]; details: unknown }) => void) | undefined,
+  onUpdate: UpdateCallback | undefined,
   onUsage: (provider: unknown, model: unknown, usage: Usage) => void,
 ): Promise<RunResult> {
   const { promise, resolve } = Promise.withResolvers<RunResult>();
@@ -234,7 +252,7 @@ export function runAgent(
     if (answer.trim()) text = answer;
     onUpdate?.({
       content: [{ type: "text", text: t("progress", { agent: agent.name, calls: toolCalls, tokens: formatTokens(totalUsage(usage)) }) }],
-      details: { agent: agent.name, toolCalls, usage },
+      details: { ...agentDetails(agent), state: "running", toolCalls, usage },
     });
   };
 
@@ -324,18 +342,28 @@ export default function subagents(pi: ExtensionAPI) {
         };
       }
 
+      // Only a call that has to wait says so; one that gets a slot goes straight to running.
+      if (active >= MAX_CONCURRENT) {
+        onUpdate?.({
+          content: [{ type: "text", text: t("queued", { agent: agent.name }) }],
+          details: { ...agentDetails(agent), state: "queued" },
+        });
+      }
       await acquire();
       try {
         if (signal?.aborted) {
-          return { content: [{ type: "text" as const, text: `[${agent.name}] aborted before start` }], details: { agent: agent.name }, isError: true };
+          return { content: [{ type: "text" as const, text: `[${agent.name}] aborted before start` }], details: agentDetails(agent), isError: true };
         }
+        onUpdate?.({
+          content: [{ type: "text", text: t("started", { agent: agent.name }) }],
+          details: { ...agentDetails(agent), state: "running" },
+        });
         const result = await runAgent(agent, params.prompt, ctx.cwd, signal, onUpdate, (provider, model, usage) => {
           pi.events.emit(USAGE_CHANNEL, { source: "subagent", agent: agent.name, provider, model, usage });
         });
         const total = totalUsage(result.usage);
         const details = {
-          agent: agent.name,
-          model: agent.model,
+          ...agentDetails(agent),
           ok: result.ok,
           toolCalls: result.toolCalls,
           durationMs: result.durationMs,

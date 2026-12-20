@@ -105,3 +105,54 @@ test("frontmatter contract: empty body and no frontmatter are rejected; repo age
   assert.doesNotMatch(text, /\bempty-body\b/);
   assert.doesNotMatch(text, /\braw\b/);
 });
+
+test("updates report queued and running with the agent's model and tools", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "nusacode-sa3-"));
+  const agents = join(dir, "agents");
+  await mkdir(agents);
+  await writeFile(join(agents, "alpha.md"), FRONTMATTER("Alpha body."), "utf8");
+  t.after(async () => {
+    const { rm } = await import("node:fs/promises");
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const def = await loadWith(t, { PI_CODING_AGENT_DIR: dir }, "sa-state");
+  assert.ok(def);
+  type Update = { details: { state?: string; model?: string; tools?: string[] } };
+  const execute = def.execute as unknown as (
+    id: string,
+    params: Record<string, unknown>,
+    signal: AbortSignal | undefined,
+    onUpdate: (update: Update) => void,
+    ctx: { cwd: string },
+  ) => Promise<{ details: { model?: string; tools?: string[] } }>;
+
+  // Under node --test the child command is a bare `node --mode json ...`, which exits at
+  // once with an error; that is enough to watch the gate hand slots over.
+  const events: string[] = [];
+  const updates = new Map<string, Update[]>();
+  const calls = ["c1", "c2", "c3", "c4", "c5"].map((id) =>
+    execute(id, { agent: "alpha", prompt: "x" }, undefined, (update) => {
+      updates.set(id, [...(updates.get(id) ?? []), update]);
+      events.push(`${id}:${update.details.state}`);
+    }, { cwd: dir }).then((result) => {
+      events.push(`${id}:end`);
+      return result;
+    }),
+  );
+  const results = await Promise.all(calls);
+
+  for (const id of ["c1", "c2", "c3", "c4"]) assert.equal(updates.get(id)?.[0]?.details.state, "running", id);
+  assert.deepEqual(
+    updates.get("c5")?.slice(0, 2).map((update) => update.details.state),
+    ["queued", "running"],
+  );
+  // The fifth call waits while the first four hold the slots, and runs once one is given back.
+  assert.deepEqual(events.slice(0, 6), ["c5:queued", "c1:running", "c2:running", "c3:running", "c4:running", "c5:running"]);
+
+  for (const update of [...updates.values()].flat()) {
+    assert.equal(update.details.model, "m/x");
+    assert.deepEqual(update.details.tools, ["read", "grep", "ls"]);
+  }
+  for (const result of results) assert.deepEqual(result.details.tools, ["read", "grep", "ls"]);
+});
