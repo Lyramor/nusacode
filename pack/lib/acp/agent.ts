@@ -196,7 +196,7 @@ export class PiAcpAgent {
   // NusaCode: whether it can open a URL for us (browser sign-in), and pasted sign-in redirects.
   private clientUrlElicitation = false
   // NusaCode: whether it shows `notice` and `compaction_update`, so retries stay out of the answer.
-  private readonly clientUpdates: ClientUpdateSupport = { notices: false, compaction: false }
+  private readonly clientUpdates: ClientUpdateSupport = { notices: false, compaction: false, plans: false }
   private readonly pastedRedirects = new PastedRedirects()
 
   constructor(conn: AcpClient, _config?: unknown) {
@@ -333,6 +333,7 @@ export class PiAcpAgent {
     this.clientUrlElicitation = Boolean(params.clientCapabilities?.elicitation?.url)
     this.clientUpdates.notices = Boolean(params.clientCapabilities?.session?.notices)
     this.clientUpdates.compaction = Boolean(params.clientCapabilities?.session?.compaction)
+    this.clientUpdates.plans = Boolean(params.clientCapabilities?.plan)
 
     return {
       protocolVersion: requested === supportedVersion ? requested : supportedVersion,

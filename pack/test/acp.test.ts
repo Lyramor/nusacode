@@ -620,6 +620,75 @@ test("a client that advertises notices and compaction gets those updates instead
   );
 });
 
+/** One prompt turn whose final assistant message says `answer`, settled the way pi settles it. */
+async function answeredTurn(session: PiAcpSession, proc: ReturnType<typeof fakeProc>, answer: string) {
+  proc.prompt = async (message: string) => {
+    proc.calls.push(["prompt", message]);
+    proc.emit({ type: "agent_start" });
+    return "started";
+  };
+  const done = session.prompt("Add a sub-agent panel");
+  await settle();
+  proc.emit({ type: "message_start", message: { role: "assistant" } });
+  if (answer) proc.emit({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: answer } });
+  proc.emit({ type: "message_end", message: { role: "assistant", content: answer ? [{ type: "text", text: answer }] : [], stopReason: "stop" } });
+  proc.emit({ type: "agent_settled" });
+  return done;
+}
+
+test("a plan-mode answer also goes out as a markdown plan_update, once per turn, to a client that shows plans", async () => {
+  const plan = "Here is the plan.\n\n1. Add the tab\n2. Read the events";
+  const planUpdates = (client: ReturnType<typeof fakeClient>) =>
+    client.updates.filter((u) => u.update.sessionUpdate === "plan_update").map((u) => u.update);
+  const sessionIn = (mode: string, plans: boolean) => {
+    const client = fakeClient();
+    const proc = fakeProc();
+    const session = new PiAcpSession({
+      sessionId: "s1",
+      cwd: root,
+      mcpServers: [],
+      proc: proc as never,
+      conn: client as never,
+      clientUpdates: { notices: false, compaction: false, plans },
+    });
+    proc.emit({ type: "extension_ui_request", id: "m", method: "setStatus", statusKey: MODE_STATUS_KEY, statusText: mode });
+    return { client, proc, session };
+  };
+
+  const planning = sessionIn("plan", true);
+  assert.equal(await answeredTurn(planning.session, planning.proc, plan), "end_turn");
+  const [update, ...rest] = planUpdates(planning.client);
+  assert.deepEqual(rest, []);
+  assert.equal((update?.plan as { type: string }).type, "markdown");
+  assert.equal((update?.plan as { content: string }).content, plan);
+  assert.match((update?.plan as { planId: string }).planId, /^plan-/);
+  // The answer still streams as usual, for clients that show only messages.
+  assert.equal(answerText(planning.client), plan);
+  // A revised plan in the next turn is a plan of its own.
+  await answeredTurn(planning.session, planning.proc, "1. Add the tab first");
+  const ids = planUpdates(planning.client).map((u) => (u.plan as { planId: string }).planId);
+  assert.equal(new Set(ids).size, 2);
+
+  const silent = [sessionIn("off", true), sessionIn("ask", true), sessionIn("plan", false)];
+  for (const { client, proc, session } of silent) {
+    await answeredTurn(session, proc, plan);
+    assert.deepEqual(planUpdates(client), []);
+  }
+  const empty = sessionIn("plan", true);
+  await answeredTurn(empty.session, empty.proc, "");
+  assert.deepEqual(planUpdates(empty.client), []);
+});
+
+test("initialize remembers whether the client shows plans", async (t) => {
+  home(t, "nsk_env");
+  const client = fakeClient();
+  const { agent } = agentWith(client, fakeProc());
+  await agent.initialize({ protocolVersion: 1, clientCapabilities: { plan: {} } } as never);
+  assert.equal((agent as unknown as { clientUpdates: ClientUpdateSupport }).clientUpdates.plans, true);
+  await agent.initialize({ protocolVersion: 1, clientCapabilities: {} } as never);
+  assert.equal((agent as unknown as { clientUpdates: ClientUpdateSupport }).clientUpdates.plans, false);
+});
+
 test("session/set_mode gives up with a clear error when pi never answers /plan", async () => {
   const client = fakeClient();
   const proc = fakeProc();

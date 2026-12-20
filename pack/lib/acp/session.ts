@@ -3,6 +3,7 @@
 // for NusaGate models), and the session follows plan.ts's mode, which agent.ts offers as ACP
 // session modes. Both arrive as statuses; see status.ts. Retry, compaction and queue notices go out
 // as ACP notices (or compaction updates) instead of answer text, and set_mode gives up on a lost reply.
+// A plan-mode turn's final answer also goes out as a markdown plan_update, for clients that show plans.
 import type {
   ContentBlock,
   McpServer,
@@ -39,7 +40,7 @@ import {
   isBashTool
 } from './translate/bash.ts'
 import { toolResultToText } from './translate/pi-tools.ts'
-import { displayedCustomMessageText, isSavedCustomMessage } from './translate/pi-messages.ts'
+import { displayedCustomMessageText, isSavedCustomMessage, normalizePiMessageText } from './translate/pi-messages.ts'
 import {
   COST_STATUS_KEY,
   MODE_STATUS_KEY,
@@ -53,11 +54,12 @@ import {
 } from './status.ts'
 
 /**
- * NusaCode: which of ACP's status-only updates the client advertised at initialize
- * (`clientCapabilities.session.notices` and `.compaction`). Shared by reference, like
- * FormElicitationSupport, so sessions see what the latest initialize said.
+ * NusaCode: which of ACP's optional updates the client advertised at initialize
+ * (`clientCapabilities.session.notices` and `.compaction`, and `clientCapabilities.plan` for
+ * plan_update). Shared by reference, like FormElicitationSupport, so sessions see what the latest
+ * initialize said.
  */
-export type ClientUpdateSupport = { notices: boolean; compaction: boolean }
+export type ClientUpdateSupport = { notices: boolean; compaction: boolean; plans?: boolean }
 
 /**
  * NusaCode: how long session/set_mode waits for pi to answer `/plan`. A `/plan` that lands exactly
@@ -83,6 +85,8 @@ type PendingTurn = {
   piSettled?: boolean
   error?: Error
   completionReason: 'end_turn' | 'max_tokens'
+  // NusaCode: the text of the turn's latest assistant message, which in plan mode is the plan.
+  lastAnswer?: string
   resolve: (reason: StopReason) => void
   reject: (err: unknown) => void
 }
@@ -960,10 +964,30 @@ export class PiAcpSession {
     }
 
     const reason: StopReason = this.cancelRequested ? 'cancelled' : turn.completionReason
+    if (reason === 'end_turn') {
+      this.sendPlan(turn)
+      await this.flushEmits()
+      if (this.disposed || this.terminalError || this.pendingTurn !== turn) return
+    }
     turn.resolve(reason)
     this.pendingTurn = null
     // A run pi started while this turn settled (e.g. from an agent_settled hook) goes first.
     if (!this.untrackedRun) this.startNextQueuedTurn()
+  }
+
+  /**
+   * NusaCode: in plan mode the agent ends its turn with the plan it wants approved (plan-mode.ts
+   * tells it to), so that answer also goes out as a plan, which a client like NusaCode Desktop shows
+   * with approve and decline buttons. The answer itself was already streamed as usual.
+   *
+   * ACP's `plan` update only carries checklist entries, so a prose plan uses the unstable
+   * `plan_update` with markdown content, which ACP reserves for clients that advertise
+   * `clientCapabilities.plan`. Each turn gets its own plan id, so a revised plan is a new plan.
+   */
+  private sendPlan(turn: PendingTurn): void {
+    const content = turn.lastAnswer?.trim()
+    if (this.planMode !== 'plan' || !this.clientUpdates.plans || !content) return
+    this.emit({ sessionUpdate: 'plan_update', plan: { type: 'markdown', planId: `plan-${crypto.randomUUID()}`, content } })
   }
 
   private startNextQueuedTurn(): void {
@@ -1134,6 +1158,7 @@ export class PiAcpSession {
           break
         const reason = stringProp(message, 'stopReason')
         this.pendingTurn.completionReason = reason === 'length' ? 'max_tokens' : 'end_turn'
+        this.pendingTurn.lastAnswer = normalizePiMessageText((message as { content?: unknown }).content)
         if (reason === 'error') this.pendingTurn.error = toPromptError(stringProp(message, 'errorMessage'))
         else if (reason === 'aborted') this.cancelRequested = true
         else if (reason) this.pendingTurn.error = undefined
