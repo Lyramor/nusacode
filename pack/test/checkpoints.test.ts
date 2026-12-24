@@ -155,6 +155,15 @@ test("a file too large to keep is reported as such and left alone", (t) => {
   assert.equal(readFileSync(file, "utf8"), "small now");
 });
 
+test("a file that is there but can't be read is not taken for a new one, which undo would delete", () => {
+  const cp = new Checkpoints();
+  cp.startTurn("locked");
+  const unreadable = "locked\0.txt"; // refused by every system, and not because the file is missing
+  cp.before(unreadable);
+  cp.after(unreadable);
+  assert.deepEqual(cp.undoLatest(), { restored: [], deleted: [], failed: [], skipped: [unreadable] });
+});
+
 test("only the most recent prompts are kept", (t) => {
   const dir = workdir(t);
   const file = join(dir, "f.txt");

@@ -4,7 +4,8 @@
  * Every call is a fresh, non-interactive `pi --mode json --no-session` process
  * with its own context window, started in the parent's cwd. Recursion is
  * blocked structurally, three times over: the child starts with
- * `--no-extensions` so this package is never loaded, its environment carries
+ * `--no-extensions` and gets only models.ts back (the model list, with its reply
+ * and picture limits), so this file is never loaded, its environment carries
  * `NUSACODE_SUBAGENT=1` so this file registers nothing if it is loaded anyway,
  * and `--tools` is an allowlist that never contains `task`.
  *
@@ -14,9 +15,11 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { agentDir } from "../lib/home.ts";
+import { killTree } from "../lib/kill-tree.ts";
 import { messages } from "../lib/i18n.ts";
 
 // Only the live progress line is for the person; the tool's description, its
@@ -41,6 +44,7 @@ const MAX_CONCURRENT = 4;
 const TIMEOUT_MS = Number(process.env.NUSACODE_SUBAGENT_TIMEOUT_MS ?? 600_000);
 export const USAGE_CHANNEL = "nusacode:usage";
 const STDERR_TAIL = 2_000;
+const MODELS_EXTENSION = fileURLToPath(new URL("./models.ts", import.meta.url));
 
 type Json = Record<string, unknown>;
 
@@ -172,20 +176,23 @@ export function runAgent(
       "--no-session",
       "--approve",
       "--no-extensions",
+      "--extension", MODELS_EXTENSION,
       "--no-mcp",
       ...(agent.tools ? ["--tools", agent.tools] : ["--no-tools"]),
       ...(agent.isolated ? ["--no-skills", "--no-context-files"] : []),
       "--model", agent.model,
       "--system-prompt", agent.systemPrompt,
-      prompt,
     ],
     {
       cwd,
       env: { ...process.env, NUSACODE_SUBAGENT: "1" },
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     },
   );
+  // Not an argument: Windows allows about 32,000 characters for all of them together.
+  child.stdin.on("error", () => {}); // The child stopped before reading it; its exit says why.
+  child.stdin.end(prompt);
 
   const started = Date.now();
   const usage: Usage = { ...ZERO_USAGE };
@@ -207,7 +214,7 @@ export function runAgent(
     finish({ ok: false, text, error, usage, toolCalls, durationMs: Date.now() - started });
 
   const kill = (reason: string) => {
-    child.kill();
+    killTree(child);
     failed(reason);
   };
 

@@ -2,11 +2,13 @@
 // NusaCode: spawns `node bin/nusacode.js --mode rpc` with the session environment from
 // nusacode.ts, instead of a `pi` found on PATH. A request that times out rejects with
 // PiRpcTimeoutError, and prompt() takes a timeout, so session/set_mode can give up on a lost reply.
+// On Windows the process outlives a killed server just long enough to stop its own commands.
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import * as readline from 'node:readline'
 import { StringDecoder } from 'node:string_decoder'
 import { nusacodeCommand, piNotFoundMessage } from './command.ts'
 import { sessionEnv } from '../nusacode.ts'
+import { killTree } from '../../kill-tree.ts'
 
 export class PiRpcSpawnError extends Error {
   /** Underlying spawn error code, e.g. ENOENT, EACCES */
@@ -38,6 +40,7 @@ const ANSI_ESCAPE_REGEX = new RegExp(
 
 const STDERR_TAIL_LINES = 10
 const STDERR_DRAIN_TIMEOUT_MS = 250
+const SHUTDOWN_TIMEOUT_MS = 5_000
 
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 
@@ -280,7 +283,10 @@ export class PiRpcProcess {
       cwd: params.cwd,
       stdio: 'pipe',
       env: sessionEnv(),
-      windowsHide: true
+      windowsHide: true,
+      // NusaCode: Windows ends a node process's children with it, before pi could stop the command it is
+      // running. Detached, pi sees its input close instead, stops its commands and exits by itself.
+      detached: process.platform === 'win32'
     }) as ChildProcessWithoutNullStreams
 
     // Ensure spawn failures (e.g. ENOENT when pi isn't installed) are surfaced as a
@@ -374,6 +380,14 @@ export class PiRpcProcess {
     this.finish(new Error('pi process disposed'))
     if (this.child.killed) return
     try {
+      // NusaCode: on Windows a signal is an instant kill, so ask first (see spawn).
+      if (process.platform === 'win32') {
+        this.child.stdin.end()
+        const force = setTimeout(() => killTree(this.child), SHUTDOWN_TIMEOUT_MS)
+        force.unref()
+        this.child.once('exit', () => clearTimeout(force))
+        return
+      }
       this.child.kill(signal as any)
     } catch {
       // ignore

@@ -125,7 +125,7 @@ test("the real app starts with every extension loaded and runs a prompt through 
   assert.doesNotMatch(stderr, /failed to load|cannot find module|SyntaxError|TypeError/i, "no extension complained while loading");
 });
 
-// pi 1.5.0 starts from dist/bundle/cli.js, a bundle of the whole app, so patching only the separate
+// pi starts from dist/bundle/cli.js, a bundle of the whole app, so patching only the separate
 // files under dist/ changed nothing that runs. The patch tests read the patched files; this is the
 // test that proves the patches reach the running app.
 test("the patched pi is the one that runs", () => {

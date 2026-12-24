@@ -3,6 +3,12 @@
 ## [Unreleased]
 
 ### Fixed
+- In plan and ask mode, quoting an option (`find . "-delete"`) or shortening it hid it from the check, so a command could change files or run a program without asking.
+- `/undo` deleted a file that couldn't be read when the agent changed it, such as one locked by another program. It now leaves it alone and says so.
+- Pictures no longer end a chat with "Request body is above the 10 MB upstream limit": each one is made smaller, and the oldest are left out once they no longer fit.
+- A reply cut off at the output limit stays in the conversation, so "continue" picks up where it stopped.
+- On Windows, closing a chat of `nusacode acp`, or stopping a subagent, also stops the command it was running.
+- Subagents use the same models and limits as the main session, and take prompts of any length on Windows.
 - On Node.js 23.0–23.7, NusaCode used to crash at startup with "Cannot read properties of undefined (reading 'bind')". It now says which Node.js version to install.
 
 ### Added
@@ -21,6 +27,8 @@
 - `/undo` puts back the files the agent changed in its last prompt, and `/undo list` shows what can be undone. It covers the agent's own `write` and `edit` tools, not shell commands or subagents.
 
 ### Changed
+- pi 1.11.0, up from 1.5.0. It fixes a critical security problem in how commands are started on Windows.
+- DeepSeek models may write up to 65,536 tokens per reply, up from 16,384.
 - The update notice on the welcome screen shows a new release the next time NusaCode starts, instead of up to a day later. NusaCode asks npm on every start, still without delaying it.
 - Which models take images now comes from NusaGate's catalog, so new models are marked `(vision)` without a NusaCode update. GPT 6.1 Terra is the first.
 - NusaCode no longer sends `reasoning_effort`, which NusaGate asks clients not to send, even if an older `models.json` in the NusaCode home asks for it. DeepSeek's thinking switch in `/thinking` still works.

@@ -24,6 +24,12 @@ test("the verified built-in entry marks deepseek-v4.1-flash as a vision model", 
   assert.equal(resolveCapabilities("deepseek-v4-pro", 1_000_000).vision, false);
 });
 
+test("DeepSeek models get room to think and answer in one reply", () => {
+  assert.equal(resolveCapabilities("deepseek-v4.1-flash", 1_000_000).maxOutput, 65_536);
+  assert.equal(resolveCapabilities("deepseek-v4-pro", 1_000_000).maxOutput, 65_536);
+  assert.equal(resolveCapabilities("gpt-6-luna", 1_000_000).maxOutput, DEFAULT_MAX_OUTPUT);
+});
+
 test("an exact id beats a prefix, and a longer prefix beats a shorter one", () => {
   const overrides = {
     "gpt-*": { maxOutput: 1000, vision: false },

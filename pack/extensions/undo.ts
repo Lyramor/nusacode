@@ -16,7 +16,7 @@ import { messages } from "../lib/i18n.ts";
 
 const t = messages(
   {
-    tooBig: "  too big to restore  {name}",
+    notKept: "  can't be restored  {name}",
     created: "  created   {name}  (will be deleted)",
     modified: "  modified  {name}",
     aPrompt: "(a prompt)",
@@ -32,13 +32,13 @@ const t = messages(
     confirm: 'Undo "{label}"?',
     restored: "restored {count}",
     deleted: "deleted {count}",
-    skipped: "left {count} too big to restore",
+    skipped: "left {count} that can't be restored",
     none: "nothing",
     undone: "Undone: {parts}.",
     couldNotRestore: "Could not restore:",
   },
   {
-    tooBig: "  terlalu besar untuk dikembalikan  {name}",
+    notKept: "  tidak bisa dikembalikan  {name}",
     created: "  dibuat    {name}  (akan dihapus)",
     modified: "  diubah    {name}",
     aPrompt: "(sebuah prompt)",
@@ -54,7 +54,7 @@ const t = messages(
     confirm: 'Undo "{label}"?',
     restored: "{count} dikembalikan",
     deleted: "{count} dihapus",
-    skipped: "{count} dibiarkan karena terlalu besar untuk dikembalikan",
+    skipped: "{count} dibiarkan karena tidak bisa dikembalikan",
     none: "tidak ada",
     undone: "Selesai di-undo: {parts}.",
     couldNotRestore: "Gagal dikembalikan:",
@@ -77,7 +77,7 @@ function labelShown(label: string): string {
 
 function describeChange(change: Change, cwd: string): string {
   const name = shown(change.path, cwd);
-  if (change.unrestorable) return t("tooBig", { name });
+  if (change.unrestorable) return t("notKept", { name });
   return t(change.kind === "created" ? "created" : "modified", { name });
 }
 

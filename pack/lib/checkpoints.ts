@@ -24,8 +24,8 @@ export const MAX_TURNS = 20;
 type Tracked = {
   /** Contents before the prompt first touched the file; null when it didn't exist. */
   before: Buffer | null;
-  /** True when the file was too big to keep. */
-  tooBig: boolean;
+  /** True when the file was there but its contents were not kept: too big, or it couldn't be read. */
+  notKept: boolean;
   /** Fingerprint after the latest change: "missing" when the file is gone, undefined until a call finished. */
   after?: string;
 };
@@ -37,7 +37,7 @@ export type Change = {
   kind: "created" | "modified";
   /** The file is not what the agent left behind, so undoing overwrites something newer. */
   conflict: boolean;
-  /** Too big to restore. */
+  /** Its earlier contents were not kept, so there is nothing to restore. */
   unrestorable: boolean;
 };
 
@@ -77,17 +77,18 @@ export class Checkpoints {
   before(path: string): void {
     const turn = this.current;
     if (!turn || turn.files.has(path)) return;
-    let size = 0;
+    let before: Buffer | null = null;
+    let notKept = false;
     try {
-      size = statSync(path).size;
-    } catch {
-      // Doesn't exist yet, or can't be read: treated as a new file below.
+      const stat = statSync(path);
+      notKept = stat.size > MAX_FILE_BYTES;
+      if (stat.isFile() && !notKept) before = readFileSync(path);
+    } catch (err) {
+      // Only a missing file is new. One that is locked must not be, or undoing would delete it.
+      const code = (err as NodeJS.ErrnoException).code;
+      notKept = code !== "ENOENT" && code !== "ENOTDIR";
     }
-    if (size > MAX_FILE_BYTES) {
-      turn.files.set(path, { before: null, tooBig: true });
-      return;
-    }
-    turn.files.set(path, { before: readOrNull(path), tooBig: false });
+    turn.files.set(path, { before, notKept });
   }
 
   /** Call after a file tool has finished, whether or not it succeeded. */
@@ -100,13 +101,13 @@ export class Checkpoints {
     const changes: Change[] = [];
     for (const [path, tracked] of turn.files) {
       if (tracked.after === undefined) continue; // the call never finished
-      if (!tracked.tooBig && tracked.after === fingerprint(tracked.before)) continue; // nothing changed
+      if (!tracked.notKept && tracked.after === fingerprint(tracked.before)) continue; // nothing changed
       const now = fingerprint(readOrNull(path));
       changes.push({
         path,
-        kind: tracked.before === null && !tracked.tooBig ? "created" : "modified",
+        kind: tracked.before === null && !tracked.notKept ? "created" : "modified",
         conflict: now !== tracked.after,
-        unrestorable: tracked.tooBig,
+        unrestorable: tracked.notKept,
       });
     }
     return changes;

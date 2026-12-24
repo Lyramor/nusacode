@@ -8,7 +8,7 @@
  * on its own and reports all of them, so one run says everything an upgrade has to fix.
  *
  * There are two lists: the source patches, for pi's separate files under dist/, and the bundle
- * patches, for dist/bundle, which pi 1.5.0 starts from and which holds its own copy of the code.
+ * patches, for dist/bundle, which pi starts from and which holds its own copy of the code.
  * A patch that applies is still no use if pi never loads that code, so this also checks that pi
  * starts from somewhere the patches cover.
  *
