@@ -82,10 +82,10 @@ test("patches that apply but would never be loaded are a failure too", (t) => {
   assert.match(entryProblem(dir), /names no pi command/);
 });
 
-test("the pinned pi 1.5.0 takes every patch, in the bundle it runs from too", () => {
+test("the pinned pi 1.11.0 takes every patch, in the bundle it runs from too", () => {
   const result = spawnSync(process.execPath, [script, piDir], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stdout);
-  assert.match(result.stdout, /^All \d+ patches apply to pi 1\.5\.0\.\n$/);
+  assert.match(result.stdout, /^All \d+ patches apply to pi 1\.11\.0\.\n$/);
 });
 
 test("the command line prints a verdict and exits 1 when something no longer applies", (t) => {

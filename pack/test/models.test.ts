@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { CATALOG_CHANNEL } from "../extensions/meter.ts";
-import models, { parseCatalog, withoutReasoningEffort } from "../extensions/models.ts";
+import models, { limitPictures, parseCatalog, withoutReasoningEffort } from "../extensions/models.ts";
 
 type Registered = {
   models: { id: string; name: string; contextWindow: number; maxTokens: number }[];
@@ -181,4 +181,19 @@ test("a vision flag in the catalog is read, whatever shape it comes in", () => {
     ["d", true],
     ["e", undefined],
   ]);
+});
+
+test("the oldest pictures are left out once they no longer fit in a request", () => {
+  const shot = (name: string) => ({ role: "toolResult", content: [{ type: "text", text: name }, { type: "image", data: name.repeat(40) }] });
+  const names = (messages: { content: { data?: string }[] }[]) => messages.flatMap((m) => m.content.flatMap((part) => part.data?.[0] ?? []));
+  const chat = [shot("a"), shot("b"), shot("c")];
+  assert.equal(limitPictures(chat, 120), null, "everything fits");
+  const less = limitPictures([...chat, shot("d")], 120);
+  assert.deepEqual(names(less ?? []), ["d"], "makes room down to half, newest kept");
+  assert.equal(less?.[0].content[0].text, "a", "the text around a picture stays");
+  assert.match(less?.[0].content[1].text ?? "", /left out/);
+  assert.deepEqual(names(limitPictures([...chat, shot("d"), shot("e"), shot("f")], 120) ?? []), ["d", "e", "f"], "and the next ones fit without another cut");
+  const together = { role: "user", content: [..."xyz"].map((name) => ({ type: "image", data: name.repeat(40) })) };
+  assert.deepEqual(names(limitPictures([...chat, together], 120) ?? []), ["x", "y", "z"], "pictures sent together stay together");
+  assert.deepEqual(names(limitPictures([shot("a".repeat(9))], 120) ?? []), [], "one that can never fit goes too");
 });

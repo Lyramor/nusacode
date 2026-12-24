@@ -32,6 +32,10 @@ export const DEFAULT_MAX_OUTPUT = 16_384;
  * arrived, so a test image for them has to be bigger than that; real screenshots are.
  */
 export const BUILT_IN: Record<string, Capabilities> = {
+  // Thinking counts toward the limit, and at 16K it could use up a whole reply. 64K is DeepSeek's
+  // own default with thinking on; it documents 384K as the most. Checked on 2026-12-24: a
+  // 26,405-token reply from deepseek-v4.1-flash came through the gateway whole.
+  "deepseek-*": { maxOutput: 65_536 },
   "deepseek-v4.1-flash": { vision: true },
   "gemini-3.8-flash": { vision: true },
   "glm-5.3-flash": { vision: true },

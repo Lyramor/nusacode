@@ -15,6 +15,7 @@
  *     session transcript to pi's developers
  *   - /changelog shows NusaCode's CHANGELOG.md
  *   - the system prompt and a few hints say NusaCode
+ *   - a reply cut off at the output limit is kept in the conversation
  */
 const crypto = require("node:crypto");
 const fs = require("node:fs");
@@ -78,12 +79,18 @@ const STOPPING_LISTS = [
 ];
 const stepUp = (list) => `this.selectedIndex=this.selectedIndex>0?this.selectedIndex-1:Math.max(0,${list}.length-1)`;
 const stepDown = (list) => `this.selectedIndex=this.selectedIndex<${list}.length-1?this.selectedIndex+1:0`;
-// pi's first-run screen moves through its theme and analytics choices with one helper.
+// pi's first-run screen moves through its analytics choices the same way.
 const STOPPING_CHOICES = [
-  { options: "THEME_OPTIONS", index: "this.themeIndex" },
   { options: "ANALYTICS_OPTIONS", index: "this.analyticsIndex" },
 ];
 const wrapChoice = ({ options, index }) => `((${index}+delta)%${options}.length+${options}.length)%${options}.length`;
+
+/**
+ * pi drops a reply that was cut off below the model's limit, summarises the chat and tries again,
+ * which helps only when the chat had grown so long that the full limit no longer fitted. NusaGate
+ * estimates the tokens of some models, so there every cut-off reply looks like that and was lost.
+ */
+const KEEP_CUT_OFF = "&&assistantMessage.usage.input+assistantMessage.usage.cacheRead+messageModel.maxTokens>contextWindow";
 
 /** The source patches: file (relative to the pi package) and how to change it. */
 const patches = [
@@ -120,7 +127,14 @@ const patches = [
       s = replaceOnce(s, " Run /bug to report it; the crash details are attached automatically.", " Run /bug to report it.", "crash hint");
       s = replaceOnce(s, " run /bug. The crash details are attached automatically.`", " run /bug.`", "crash instructions");
       s = replaceOnce(s, '"start pi and"', '"start nusacode and"', "start hint");
-      return replaceOnce(s, "/bug sends a report to the developers.", "/bug opens a bug report on GitHub.", "bug hint");
+      return replaceOnce(s, "use /bug to send a report to the developers.", "use /bug to open a bug report on GitHub.", "bug hint");
+    },
+  },
+  {
+    file: "dist/core/agent-session.js",
+    apply: (s) => {
+      const check = "isRecoverableLength(assistantMessage, messageModel.maxTokens)";
+      return replaceOnce(s, check, check + KEEP_CUT_OFF, "cut-off replies");
     },
   },
   {
@@ -140,7 +154,7 @@ const patches = [
 ];
 
 /**
- * The same changes for the bundle. pi 1.5.0 starts from dist/bundle/cli.js, which holds its own
+ * The same changes for the bundle. pi starts from dist/bundle/cli.js, which holds its own
  * copy of all the code, so the files above are only what pi's SDK exports and what extensions
  * import; what the user actually runs is the bundle. Its code is whitespace-minified but keeps
  * its identifiers and strings, so each patch anchors on text that is stable within a pi version.
@@ -160,7 +174,8 @@ const bundlePatches = [
   { label: "crash hint", find: " Run /bug to report it; the crash details are attached automatically.", replace: " Run /bug to report it." },
   { label: "crash instructions", find: " run /bug. The crash details are attached automatically.`", replace: " run /bug.`" },
   { label: "start hint", find: '"start pi and"', replace: '"start nusacode and"' },
-  { label: "bug hint", find: "/bug sends a report to the developers.", replace: "/bug opens a bug report on GitHub." },
+  { label: "bug hint", find: "use /bug to send a report to the developers.", replace: "use /bug to open a bug report on GitHub." },
+  { label: "cut-off replies", find: "isRecoverableLength(assistantMessage,messageModel.maxTokens)", replace: `isRecoverableLength(assistantMessage,messageModel.maxTokens)${KEEP_CUT_OFF}` },
   { label: "/bug description", find: "Report a bug to the Pi developers", replace: "Report a bug to NusaCode on GitHub" },
   {
     label: "system prompt",

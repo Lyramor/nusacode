@@ -25,7 +25,7 @@ const upgradeCheck = process.env.NUSACODE_PI_UPGRADE_CHECK === "1";
 
 test("every patch still matches the pinned pi (a pi bump that breaks one fails here)", { skip: upgradeCheck && "checking a newer pi on purpose" }, () => {
   // buildPi above would have thrown; this pins the version the patches were written for.
-  assert.equal(JSON.parse(readFileSync(join(piDir, "package.json"), "utf8")).version, "1.5.0");
+  assert.equal(JSON.parse(readFileSync(join(piDir, "package.json"), "utf8")).version, "1.11.0");
 });
 
 test("the copy is named NusaCode and carries NusaCode's version", () => {
@@ -98,7 +98,7 @@ test("pi's pickers wrap round instead of stopping at the ends, so one held arrow
 
   const app = bundleWith("this.selectedIndex<this.trustOptions.length-1?this.selectedIndex+1:0");
   assert.ok(!app.includes("this.selectedIndex=Math.max(0,this.selectedIndex-1)"), "no stopping list left in the bundle");
-  assert.ok(!app.includes("Math.max(0,Math.min(THEME_OPTIONS.length-1"));
+  assert.ok(!app.includes("Math.max(0,Math.min(ANALYTICS_OPTIONS.length-1"));
 
   // The expressions themselves: down past the last goes to the first, up past the first to the last.
   const picker = { selectedIndex: 2, options: ["a", "b", "c"] };

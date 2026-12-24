@@ -179,6 +179,8 @@ selfUpdate.takeRequest(home);
 
 const child = spawn(process.execPath, [piCli(), ...flags, ...args], {
   stdio: "inherit",
+  // A session of `nusacode acp` has no console on Windows, so pi would open a window of its own.
+  windowsHide: process.env.NUSACODE_ACP === "1",
   // The notice says "pi update", which doesn't apply: this package pins its pi version.
   env: {
     ...process.env,

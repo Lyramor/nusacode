@@ -59,8 +59,16 @@ const LOOK_ONLY = new Set([
 
 /** `find` options that run programs or write files. */
 const FIND_WRITES = new Set(["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"]);
-/** `sort -o FILE` writes, also when `o` is one of several short flags, as in `-uo`. */
-const SORT_WRITES = /^(?:-[^-]*o|--output)/;
+/**
+ * `sort -o FILE` writes, also when `o` is one of several short flags, as in `-uo`. Long options can be
+ * shortened (`--outp`) and one of them runs a program, so only the ones known to just sort are let through.
+ */
+const SORT_WRITES =
+  /^(?:-[^-]*o|--(?!(?:reverse|unique|key|field-separator|numeric-sort|general-numeric-sort|human-numeric-sort|version-sort|month-sort|dictionary-order|ignore-case|ignore-leading-blanks|check|stable|zero-terminated)(?:=|$)))/;
+/** rg options that run a program: on every file it searches, or to find the host's name. */
+const RG_RUNS = /^--(?:pre|hostname-bin)/;
+/** Where the system keeps its own commands. A command from any other folder is a program, whatever its name. */
+const SYSTEM_COMMAND = /^(?:\/(?:usr\/)?bin\/|[a-z]:[\\/]windows[\\/]system32[\\/])[^\\/]+$/i;
 
 /** git subcommands that only read. `branch`, `tag`, `remote`, `stash` and `reflog` are checked separately. */
 const GIT_READS = new Set([
@@ -70,17 +78,19 @@ const GIT_READS = new Set([
 const GIT_BRANCH_FLAGS = new Set(["-a", "-r", "-v", "-vv", "--list", "--show-current", "--all", "--remotes", "-l"]);
 
 type Scanned = {
-  /** The command with quoted text blanked out, so only what the shell itself reads is left. */
+  /** The command with every quoted character that could pass for shell syntax blanked out. */
   plain: string;
   /** A substitution inside double quotes (which the shell still runs), or a quote left open. */
   unsafeQuote: boolean;
 };
 
+/** A quoted or escaped character: the ones options are written with stay, because `"-delete"` still deletes. */
+const literal = (c: string): string => (/^[\w\-=./]$/.test(c) ? c : "x");
+
 /**
  * Reads the command the way a shell does: single quotes are literal, double quotes still run
  * `$(...)` and backticks, and (in bash) a backslash makes the next character literal. Quoted and
- * escaped characters become `x`, so a quoted `>` or `;` isn't mistaken for syntax, while words keep
- * their shape for the checks that follow.
+ * escaped characters that could pass for syntax become `x`, so a quoted `>` or `;` isn't mistaken for it.
  */
 function scan(command: string, shell: Shell): Scanned {
   let plain = "";
@@ -90,7 +100,7 @@ function scan(command: string, shell: Shell): Scanned {
     const c = command[i];
     if (state === "single") {
       if (c === "'") state = "none";
-      plain += c === "'" ? "'" : "x";
+      plain += c === "'" ? "'" : literal(c);
     } else if (state === "double") {
       if (c === '"') {
         state = "none";
@@ -99,10 +109,11 @@ function scan(command: string, shell: Shell): Scanned {
         unsafeQuote = true;
         plain += "x";
       } else if (c === "\\" && shell === "bash") {
-        plain += "xx";
+        // A backslash at the end of a line joins it to the next one.
+        if (command[i + 1] !== "\n") plain += "xx";
         i++;
       } else {
-        plain += "x";
+        plain += c === "$" && /[\w@*#?!$-]/.test(command[i + 1] ?? "") ? c : literal(c);
       }
     } else if (c === "'") {
       state = "single";
@@ -111,7 +122,7 @@ function scan(command: string, shell: Shell): Scanned {
       state = "double";
       plain += c;
     } else if (c === "\\" && shell === "bash") {
-      plain += "xx";
+      if (command[i + 1] !== "\n") plain += literal(command[i + 1] ?? "");
       i++;
     } else {
       plain += c;
@@ -126,14 +137,16 @@ function scan(command: string, shell: Shell): Scanned {
 const HARMLESS_REDIRECTS = /(?:\d?>&\d|&>\s*\/dev\/null|\d?>>?\s*(?:\/dev\/null|nul))(?=$|[\s;&|])/gi;
 
 function segmentIsReadOnly(segment: string): boolean {
-  const tokens = segment.trim().split(/\s+/).filter(Boolean);
+  const tokens = segment.trim().split(/\s+/).filter(Boolean).map((token) => token.replace(/["']/g, ""));
   if (tokens.length === 0) return true;
+  if (/[\\/]/.test(tokens[0]) && !SYSTEM_COMMAND.test(tokens[0])) return false;
   const name = (tokens[0].split(/[\\/]/).pop() ?? "").toLowerCase().replace(/\.exe$/, "");
   const rest = tokens.slice(1);
+  // These have options that write or run programs, and a variable could hold one.
+  if (["find", "sort", "rg", "git"].includes(name) && rest.some((token) => token.includes("$"))) return false;
   if (name === "find") return !rest.some((token) => FIND_WRITES.has(token));
   if (name === "sort") return !rest.some((token) => SORT_WRITES.test(token));
-  // rg --pre runs a program on every file it searches.
-  if (name === "rg") return !rest.some((token) => token.startsWith("--pre"));
+  if (name === "rg") return !rest.some((token) => RG_RUNS.test(token));
   if (name === "git") return gitIsReadOnly(rest);
   return LOOK_ONLY.has(name);
 }
@@ -142,8 +155,9 @@ function gitIsReadOnly(args: string[]): boolean {
   const flags = args.filter((token) => token !== "--no-pager");
   const [sub, ...rest] = flags;
   if (sub === undefined || sub.startsWith("-")) return false;
-  // --output writes the diff to a file, and -O / --open-files-in-pager run a program.
-  if (rest.some((token) => token.startsWith("--output") || token.startsWith("--open-files") || token.startsWith("-O"))) return false;
+  // --output writes the diff to a file, and -O / --open-files-in-pager run a program. git takes shortened options too.
+  const runsPager = sub === "grep" ? /^-[^-]*O/ : /^-O/;
+  if (rest.some((token) => (token.startsWith("--o") && token !== "--oneline") || runsPager.test(token))) return false;
   if (GIT_READS.has(sub)) return true;
   if (sub === "branch") return rest.every((token) => GIT_BRANCH_FLAGS.has(token));
   if (sub === "tag") return rest.every((token) => token === "-l" || token === "--list");
@@ -161,7 +175,8 @@ export function isReadOnlyCommand(command: string, shell: Shell = "bash"): boole
   if (unsafeQuote) return false;
   // Each of these can hide a second command: `$(...)`, backticks, a script block, a subshell, or
   // PowerShell running whatever is inside `(...)` and `@(...)`.
-  if (/[`{}()]|\$\(/.test(plain)) return false;
+  // `$'...'` spells characters by number, so what it says can't be read here.
+  if (/[`{}()]|\$[('"]/.test(plain)) return false;
   const rest = plain.replace(HARMLESS_REDIRECTS, " ");
   if (rest.includes(">")) return false;
   return rest.split(/&&|\|\||[;|&\n\r]/).every(segmentIsReadOnly);

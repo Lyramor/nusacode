@@ -28,6 +28,14 @@ import { nusagateOAuth } from "../lib/login.ts";
 const PROVIDER = "nusagate";
 const BASE_URL = "https://api.nusagate.com/v1";
 const CACHE_FILE = "nusagate-models.json";
+/** pi's own default is 4.5 MB per picture. At this size a full-width screenshot stays readable. */
+const PICTURE_SIZE = { maxWidth: 1568, maxHeight: 1568, maxBytes: 500_000 };
+/** NusaGate refuses a request over 10 MB. The rest is room for text, which a 1M-token window can fill with about 4 MB. */
+const MAX_PICTURE_CHARS = 6_000_000;
+const LEFT_OUT = {
+  type: "text" as const,
+  text: "[An earlier picture was left out to keep this request under the size limit. Read or attach it again if you need it.]",
+};
 const DEFAULT_CONTEXT_WINDOW = 128_000;
 /** Models verified to take the gateway's `thinking` switch, so pi's thinking level works on them. */
 const THINKING_SWITCH = /^deepseek-/;
@@ -107,6 +115,44 @@ export function withoutReasoningEffort(payload: unknown): Record<string, unknown
   return rest;
 }
 
+/**
+ * The conversation with its oldest pictures left out once they add up to more than `max`, or null when
+ * they all fit. Every picture is sent again with every request, so without this a long chat ends up
+ * refused for good. It makes room down to half of `max`: leaving out one at a time would change the
+ * start of the request with every new picture, and with it lose the provider's prompt cache.
+ */
+export function limitPictures<T extends object>(messages: readonly T[], max = MAX_PICTURE_CHARS): T[] | null {
+  type Part = { type?: unknown; data?: unknown };
+  const partsOf = (message: T): Part[] => ("content" in message && Array.isArray(message.content) ? message.content : []);
+  const kept: { part: Part; size: number }[] = [];
+  const leftOut = new Set<Part>();
+  let total = 0;
+  for (const message of messages) {
+    let own = 0;
+    for (const part of partsOf(message)) {
+      if (part.type !== "image" || typeof part.data !== "string") continue;
+      kept.push({ part, size: part.data.length });
+      own += part.data.length;
+    }
+    total += own;
+    if (total <= max) continue;
+    // Pictures sent together stay together when they fit.
+    const goal = Math.min(max, Math.max(max / 2, own));
+    while (total > goal) {
+      const oldest = kept.shift();
+      if (!oldest) break;
+      leftOut.add(oldest.part);
+      total -= oldest.size;
+    }
+  }
+  if (leftOut.size === 0) return null;
+  return messages.map((message) =>
+    partsOf(message).some((part) => leftOut.has(part))
+      ? { ...message, content: partsOf(message).map((part) => (leftOut.has(part) ? LEFT_OUT : part)) }
+      : message,
+  );
+}
+
 function register(pi: ExtensionAPI, models: CatalogModel[]): void {
   const overrides = readCapabilities(homeDir());
   pi.registerProvider(PROVIDER, {
@@ -127,6 +173,7 @@ function register(pi: ExtensionAPI, models: CatalogModel[]): void {
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: caps.contextWindow,
         maxTokens: caps.maxOutput,
+        inputLimits: { images: { resize: PICTURE_SIZE } },
       };
     }),
   });
@@ -142,6 +189,11 @@ export default function models(pi: ExtensionAPI) {
   pi.on("before_provider_request", (event, ctx) => {
     if (ctx.model?.provider !== PROVIDER) return undefined;
     return withoutReasoningEffort(event.payload) ?? undefined;
+  });
+
+  pi.on("context", (event, ctx) => {
+    const messages = ctx.model?.provider === PROVIDER ? limitPictures(event.messages) : null;
+    return messages ? { messages } : undefined;
   });
 
   pi.events.on(CATALOG_CHANNEL, (rows) => {
